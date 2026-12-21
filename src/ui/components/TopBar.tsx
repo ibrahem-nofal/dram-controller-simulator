@@ -7,6 +7,7 @@ import {
   BoltIcon,
   ChipIcon,
   ClockIcon,
+  LayersIcon,
   ListIcon,
   MoonIcon,
   PauseIcon,
@@ -21,7 +22,7 @@ import {
 } from './icons';
 import { StatusLamps } from './StatusLamps';
 
-export type DrawerTab = 'log' | 'settings' | 'math' | 'address' | 'examples';
+export type DrawerTab = 'log' | 'settings' | 'math' | 'address' | 'examples' | 'gates';
 
 const PRESET_TONE: Record<PresetInfo['accent'], string> = {
   write: 'var(--write)',
@@ -115,6 +116,15 @@ export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer }: TopBarProps)
           >
             <BoltIcon size={13} />
             <span>Examples</span>
+          </button>
+          <button
+            type="button"
+            className="tb-action"
+            onClick={() => onOpenDrawer('gates')}
+            title="Open the Gate Level schematics driven by the live simulation"
+          >
+            <LayersIcon size={13} />
+            <span>Gate level</span>
           </button>
           <button
             type="button"

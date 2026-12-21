@@ -5,6 +5,7 @@ import { BlockDiagram } from './ui/components/BlockDiagram';
 import { Drawer } from './ui/components/Drawer';
 import { EventLog } from './ui/components/EventLog';
 import { FsmDiagram } from './ui/components/FsmDiagram';
+import { GateLevel } from './ui/components/GateLevel';
 import { LectureExamples } from './ui/components/LectureExamples';
 import { MemoryGrid } from './ui/components/MemoryGrid';
 import { PANEL_TITLES, type PanelKey } from './ui/components/Panel';
@@ -194,6 +195,9 @@ export default function App() {
         </div>
         <div className="drawer-pane-host" hidden={drawerTab !== 'examples'}>
           <LectureExamples state={state} />
+        </div>
+        <div className="drawer-pane-host" hidden={drawerTab !== 'gates'}>
+          <GateLevel state={state} />
         </div>
         <div className="drawer-pane-host" hidden={drawerTab !== 'address'}>
           <AddressBreakdown state={state} inputAddress={sim.parsedAddress} />

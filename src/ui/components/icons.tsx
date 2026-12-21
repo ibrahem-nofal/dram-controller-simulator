@@ -121,6 +121,13 @@ export const RefreshIcon = (p: IconProps) => (
   </svg>
 );
 
+export const LayersIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="m12 3 9 5-9 5-9-5Z" />
+    <path d="m3 13 9 5 9-5" />
+  </svg>
+);
+
 export const ExpandIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M8.5 3.5h-5v5M15.5 3.5h5v5M8.5 20.5h-5v-5M15.5 20.5h5v-5" />

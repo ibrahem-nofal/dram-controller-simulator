@@ -6,3 +6,4 @@ export * from './memory';
 export * from './engine';
 export * from './selectors';
 export * from './presets';
+export * from './gates';

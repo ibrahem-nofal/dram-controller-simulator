@@ -2,7 +2,7 @@
 
 > **SDRAM Controller Simulator** — مشروع مادة عمارة الحاسوب (Computer Architecture) وفق محاضرة `docs/lecture_4.md`.
 > هذا الملف يشرح المشروع بالعربي بأسلوب مبسّط مع الحفاظ على المصطلحات التقنية بالإنجليزي، ويحتوي على:
-> مخطط الكتل (Block Diagram)، جدول الأوامر، التوقيتات وأمثلة كاملة دورة بدورة، الـ Refresh والتحكيم، جدول ربط الكود بالعتاد (Hardware ↔ Code Mapping)، شرح الـ Lecture Examples، سيناريو عرض جاهز أمام الدكتور، وأسئلة متوقعة مع إجاباتها.
+> مخطط الكتل (Block Diagram)، جدول الأوامر، التوقيتات وأمثلة كاملة دورة بدورة، الـ Refresh والتحكيم، جدول ربط الكود بالعتاد (Hardware ↔ Code Mapping)، شرح الـ Gate Level والـ Lecture Examples، سيناريو عرض جاهز أمام الدكتور، وأسئلة متوقعة مع إجاباتها.
 
 ---
 
@@ -44,7 +44,7 @@
 
 ملاحظات مهمة:
 
-- `CS_n` **منخفض دائماً** في جدول المحاضرة حتى مع `NOP` (`L H H H`).
+- `CS_n` **منخفض دائماً** في جدول المحاضرة حتى مع `NOP` (`L H H H`)؛ لذلك في الـ Gate Level نربطه بثابت `0` (سلك tie low) بدلاً من بوابة NOT غير منطقية.
 - `RAS_n` و `CAS_n` لم يعودا مستويين يبقيان منخفضين طوال العملية: كل أمر يستمر **دورة واحدة** فقط، والدورة التالية تعود الأطراف إلى `NOP` (`L H H H`) إلا إذا كان هناك أمر جديد.
 - الترميز وفك الترميز في `src/core/commands.ts` (`COMMAND_TABLE`, `encodeCommand`, `decodeCommand`)، ومغطيان باختبارات `commands.test.ts`.
 
@@ -75,7 +75,7 @@
 - **قيمة البداية**: الـ mode register يبدأ عند التشغيل على `BL4 / CL2`. إذا كانت الإعدادات الحالية تطلب `burstLength` أو `casLatency` مختلفين، فأول عملية وصول ترسل `MODE REGISTER SET` (حالة `MODE_SET`) **قبل** `ACTIVE`، ثم لا يُعاد إرساله في العمليات التالية. عند `Apply & reset` يعود الـ mode register إلى `BL4 / CL2`.
 - **CAS Latency (CL)**: عدد الدورات من أمر `READ` حتى أول beat بيانات (افتراضياً 2).
 - **Write Latency = 0**: الكتابة تبدأ من دورة أمر `WRITE` نفسها (أول beat في نفس دورة `WRITE`).
-- **Column Address Counter**: يبدأ من عمود البداية المكتوب على `A(11:0)` في دورة `COL_CMD`، ثم يزيد مع كل beat. يظهر في المخطط الزمني (`COL CTR`) وفي مخطط الكتل.
+- **Column Address Counter**: يبدأ من عمود البداية المكتوب على `A(11:0)` في دورة `COL_CMD`، ثم يزيد مع كل beat. يظهر في المخطط الزمني (`COL CTR`)، وفي مخطط الكتل، وفي الـ Gate Level (كأحد مدخلات Address Mux).
 
 ### 2.5 الـ Refresh
 
@@ -401,14 +401,14 @@ sequenceDiagram
     participant U as User (Browser)
     participant H as useSimulator (React hook)
     participant E as step(state, inputs) — Pure Core
-    participant V as React Views (SVG / Grid / Log)
+    participant V as React Views (SVG / Grid / Log / Gates)
 
     U->>H: Click "Step" / Run / Preset
     H->>H: build SimInputs { req, rw, addr, data, refreshEnabled }
     H->>E: step(previousState, inputs)
     E-->>H: newState (object جديد، الحالة القديمة لم تتغير)
     H->>V: setState(newState)
-    V-->>U: إعادة رسم المخططات والذاكرة والسجل
+    V-->>U: إعادة رسم المخططات والذاكرة والبوابات والسجل
 ```
 
 ### 9.2 جدول الربط
@@ -431,6 +431,7 @@ sequenceDiagram
 | Data Bus ثلاثي الحالة | `buildSignals()` → `signals.dataBus = { owner, value, beat }` | `owner: 'controller'` للكتابة، `'dram'` للقراءة، `null` = High-Z. يظهر في `BlockDiagram` و `TimingDiagram` والـ Live interface. |
 | إشارات الخرج والحالة | `buildSignals()` → `Signals` | `command`, `commandPins`, `addressBus`, `columnCounter`, `csN/rasN/casN/weN`, `dataBus`, `ack`, `ready`, `busy`, `active`, `refreshing`, `refreshPending`, `refreshEnabled`. |
 | Retention Timer (لكل صف) | `state.rowAges[]` في القسم 5 من `step()` | زيادة العمر للصفوف غير المحمية، وتصفير الصفوف المحمية، والتلف عند `retentionLimitCycles + 1`. |
+| Gate-Level Netlist | `src/core/gates.ts` → `deriveGateNets`, `deriveAddressMux`, `deriveRowDecoder`, `deriveRefreshCounter`, `deriveArbiter`, `deriveCommandEncoder` + بوابات `gateNot/gateAnd/...` | دوال نقية تُشتق من `SimState` مباشرة (لا حالة بوابات منفصلة). `src/ui/components/GateLevel.tsx` يرسمها كرموز SVG حقيقية مع قيم 0/1 على الأسلاك. |
 | Waveform Recorder | `state.trace` (آخر 96 عيّنة، `TRACE_LIMIT`) | كل عيّنة `{ cycle, fsm, signals }`؛ تُرسم في `TimingDiagram.tsx` (آخر 38 دورة، وتتوسع عند التكبير). |
 | Event Logger | `state.log` (آخر 240 حدثاً، `LOG_LIMIT`) | `LogKind` مثل `RESET, REFRESH_DUE, CPU_REQ, ARB_REFRESH, ARB_ACCESS, MODE_SET, ACCESS_START, TIMING, WRITE_COMMIT, READ_CAPTURE, CORRUPT_READ, ACK, PRECHARGE, REFRESH_START, REFRESH_ROW, IDLE, RETENTION_EXPIRED` — تُعرض في `EventLog.tsx`. |
 | Highlighting للرسومات | `src/core/selectors.ts` → `getSelectedCell`, `getActiveBlocks`, `getActivePath`, `getMaStageLabel` | دوال قراءة فقط (read-only) تستخرج من الحالة ما تُبرزه المخططات (مثل نافذة أعمدة الـ burst). |
@@ -451,19 +452,20 @@ sequenceDiagram
 
 ### 9.4 لماذا هذا التصميم جيد؟
 
-- **Core نقي (pure):** لا يعتمد على React ولا على الـ DOM، و `step` لا تعدّل الحالة القديمة أبداً (اختبار يجمّد الحالة بالكامل `Object.freeze` ويتأكد). نفس المدخلات تعطي دائماً نفس النتيجة (deterministic)، وهذا ما يجعل الاختبارات الـ 45 ممكنة وموثوقة.
-- **الواجهة تعرض فقط:** أي معلومة تظهر على الشاشة مصدرها `SimState` أو `selectors`، مما يمنع تناقضاً بين الرسم والمنطق.
+- **Core نقي (pure):** لا يعتمد على React ولا على الـ DOM، و `step` لا تعدّل الحالة القديمة أبداً (اختبار يجمّد الحالة بالكامل `Object.freeze` ويتأكد). نفس المدخلات تعطي دائماً نفس النتيجة (deterministic)، وهذا ما يجعل الاختبارات الـ 63 ممكنة وموثوقة.
+- **الواجهة تعرض فقط:** أي معلومة تظهر على الشاشة مصدرها `SimState` أو `selectors` أو `gates.ts`، مما يمنع تناقضاً بين الرسم والمنطق.
+- **الـ Gate Level مشتق من نفس الحالة:** لا توجد حالة بوابات منفصلة يمكن أن تختلف عن المحاكي؛ `gates.test.ts` يتحقق من تطابقها مع المحرك في كل دورة.
 - **قابلية التوسع:** يمكن استبدال الواجهة بالكامل أو تشغيل المحرك في Node أو في اختبارات دون لمس `src/core`.
 
 ---
 
 ## 10. أين أجد كل شيء في الواجهة؟
 
-الواجهة شاشة واحدة (single-screen dashboard) مع شريط علوي ولوحات في المنتصف ودرج تفتيش (Inspector drawer) بخمسة تبويبات:
+الواجهة شاشة واحدة (single-screen dashboard) مع شريط علوي ولوحات في المنتصف ودرج تفتيش (Inspector drawer) بستة تبويبات:
 
 | اللوحة / التبويب | ماذا تعرض / تفعل؟ |
 | --- | --- |
-| **Top bar** | اسم المشروع، جملة شرح للدورة الحالية، رقم الدورة، أزرار فتح التبويبات (`Log`, `Examples`, `Settings`, `Refresh math`) وزر تبديل الوضع الليلي/النهاري. الصف الثاني: العنوان (HEX/BIN مع `0x`/`0b`)، البيانات، `Read`, `Write`, `Run/Pause`, `Step`, `Reset`، سرعة المحاكاة (1–1200 cycles/s)، أزرار السيناريوهات `P1`–`P4`، مفتاح `REF ON/OFF`، ومصابيح الحالة الخمسة. |
+| **Top bar** | اسم المشروع، جملة شرح للدورة الحالية، رقم الدورة، أزرار فتح التبويبات (`Log`, `Examples`, `Gate level`, `Settings`, `Refresh math`) وزر تبديل الوضع الليلي/النهاري. الصف الثاني: العنوان (HEX/BIN مع `0x`/`0b`)، البيانات، `Read`, `Write`, `Run/Pause`, `Step`, `Reset`، سرعة المحاكاة (1–1200 cycles/s)، أزرار السيناريوهات `P1`–`P4`، مفتاح `REF ON/OFF`، ومصابيح الحالة الخمسة. |
 | **Status lamps** | `READY`, `BUSY`, `ACTIVE`, `REFRESHING`, `REF_PEND` (مع تلميح يشرح كل مصباح). |
 | **Block diagram** (لوحة قابلة للتكبير) | المتحكم خارج الـ SDRAM والكتل الداخلية للـ SDRAM؛ الكتل النشطة تتوهج، وتظهر قيم `A(11:0)` و `D(7:0)` والأطراف في لوحة Live interface. |
 | **FSM diagram** (قابلة للتكبير) | الحالات الـ 11 والانتقالات؛ الحالة الحالية والعملية و `elapsed/duration` مضوءة. |
@@ -471,6 +473,7 @@ sequenceDiagram
 | **Live Timing Diagram** (قابلة للتكبير) | آخر 38 دورة: `CLK, REQ, CMD, CS_n, RAS_n, CAS_n, WE_n, A(11:0), COL CTR, D(7:0), ACK, BUSY, REFRESHING, REF_PEND` + شريط الحالة؛ مرّر المؤشر على أي دورة لرؤية قيمها بالضبط. |
 | **Inspector: Event log** | كل الأحداث بالترتيب الزمني (الأحدث أعلى) مع فلاتر: All / Access / Refresh / Warnings. |
 | **Inspector: Lecture Examples** | ثلاث حاسبات قابلة للتعديل (Byte rate، Memory bandwidth، Refresh schedule) بزر `Reset defaults` + قسم مقارنة Interleaved / DDR / RDRAM. |
+| **Inspector: Gate Level** | خمس بطاقات مخططات بوابات حية: Address multiplexer، Row decoder، Refresh counter، Arbiter، Command encoder + جدول الحقيقة للأوامر مع تظليل الأمر النشط. |
 | **Inspector: Address** | تفكيك العنوان إلى بتات row و column بالألوان + قيمة `A(11:0)` الآن + مصدر العنوان. |
 | **Inspector: Refresh & math** | مفتاح `Automatic refresh` وحالة المؤقت، إحصائيات الـ refresh، بطاقة الحساب الواقعي (64 ms / 4096 / 2083)، أرقام sweep/retention الحالية، وبطاقات السيناريوهات الأربعة. |
 | **Inspector: Settings** | تعديل `rowBits, colBits, tRCD, CAS latency, burst length, tRAS, tRP, tRFC, refreshInterval, retentionLimit, clockPeriodNs` مع تحقق فوري، ملخص مشتق (`tRC`, ACTIVE → IDLE, AUTO REFRESH → IDLE, sweep)، وتحذير إذا كان sweep أطول من الـ retention، وزر `Apply & reset`. |
@@ -479,7 +482,7 @@ sequenceDiagram
 
 ---
 
-## 11. سيناريو العرض أمام الدكتور (5–6 دقائق)
+## 11. سيناريو العرض أمام الدكتور (6–7 دقائق)
 
 > **قبل البدء:** شغّل `npm run dev` وافتح الرابط في المتصفح. ابدأ بالوضع الداكن (الافتراضي).
 
@@ -520,7 +523,17 @@ sequenceDiagram
 2. **اشرح:** «من الدورة 0 إلى 800 الصفوف سليمة؛ عند 801 يتجاوز العمر الحد المسموح فتُعتبر بيانات كل صف تالفة. القيم القديمة ما زالت معروضة للتوضيح لكنها موسومة كبيانات مفقودة.»
 3. **عرض إضافي سريع للإصلاح:** بعد التوقف اضغط على الخلية `R3, C10` (يصبح العنوان `0x3A`)، اكتب `5A` في حقل البيانات، ثم **Write** ثم شغّل/Step حتى `ACK` (الدورة 809) → تتحول الخلايا الأربع للأعمدة 10–13 إلى `0x5A` وتختفي عنها علامة التلف، بينما تبقى باقي الخلايا تالفة! (لأن الكتابة تُصلح فقط الخلايا التي يكتبها الـ burst.)
 
-### (6) Lecture Examples — تبويب الحاسبات (دقيقة)
+### (6) Gate Level — تبويب البوابات (دقيقة ونصف)
+
+- من الشريط العلوي اضغط **Gate level** (أو `فوق`: زر Layers). اشرح أن كل الأسلاك مشتقة من `SimState` الحالية وليس هناك محاكاة بوابات منفصلة:
+  - **01 Address multiplexer:** في `ACTIVE` يظهر `source row` والصف على `A[6:0]` (بوابات AND لكل مصدر ثم OR)؛ بعد خطوة إلى `COL_CMD` يتحول المصدر إلى `column`؛ في `AUTO REFRESH` يظهر `refresh`؛ في `MODE_SET` تظهر كلمة الـ mode (`0x22`/`0x23`).
+  - **02 Row decoder:** بوابات NOT لقلب بتات الصف ثم AND لكل word line؛ أثناء `ACTIVE`..`PRE_WAIT` يكون `enable = 1` وتضيء `WL 3` فقط (one-hot)؛ في `IDLE` كل شيء 0.
+  - **03 Refresh counter:** مع P3 أو بعد 40 دورة، أظهر `Q = 0`, `D = 1` ونبضة `increment = 1` في آخر دورة `REF_WAIT` (الدورة 48)، ثم بعد خطوة واحدة `Q = 1`, `D = 2`. اشرح سلسلة الحمل (carry) ببوابات AND و XOR و NOT و D flip-flops.
+  - **04 Arbiter:** في P3 أثناء انتظار الـ CPU في `IDLE` مع refresh معلّق: `ref_req = 1` و `grant_refresh = 1` و `cpu_ok = 0` و `grant_cpu = 0`؛ وعند الخمول التام `READY = 1` و `BUSY = 0`.
+  - **05 Command encoder:** شريط الحالة (state flags) يضيء حالة واحدة فقط + op bit؛ بوابات OR ثم NOT تنتج `RAS_n/CAS_n/WE_n`، وسلك `CS_n` مربوط بـ tie low؛ جدول الحقيقة يظلل الأمر النشط (مثلاً `READ` → `L H L H`).
+- اختم: «`gates.test.ts` فيه 18 اختباراً تتحقق أن هذه البوابات تطابق المحرك في كل دورة.»
+
+### (7) Lecture Examples — تبويب الحاسبات (دقيقة)
 
 - افتح **Examples**:
   - Byte rate: القيم الافتراضية تعطي **16.67 / 66.67 / 88.89 / 133.07 MB/s**. غيّر `Clock period tCLK` إلى 10 ns → النتائج تتغير فوراً (مثلاً BL4 = 50.00 MB/s). اضغط `Reset defaults`.
@@ -528,15 +541,15 @@ sequenceDiagram
   - Refresh schedule: **31.25 µs** بين الـ refreshes و **245.76 µs** زمن كلي. غيّر عدد الصفوف إلى 8192 → 15.63 µs و 491.52 µs.
   - ثم مرّر إلى المقارنة: Interleaved memory (إخفاء latency عبر banks)، DDR SDRAM (نقل على الحافتين)، RDRAM (ناقل حزمي ضيق عالي التردد).
 
-### (7) الإعدادات والتحقق — Settings (30 ثانية اختيارية)
+### (8) الإعدادات والتحقق — Settings (30 ثانية اختيارية)
 
 1. افتح **Settings**، غيّر `tRAS` من 6 إلى **2** ثم اضغط **Apply & reset** → يظهر خطأ أحمر `tRAS must be at least tRCD + 1 = 3 so PRECHARGE follows the column command.` ولا يُطبَّق شيء.
 2. `Load defaults` ثم غيّر `Burst length` إلى **8** → يظهر في الملخص `tRC: 12 cycles` و `ACTIVE → IDLE: 13 cycles` (لأن `idleOffset + 1 = 12 + 1`). بعد `Apply & reset` شغّل قراءة → أول دورة `MODE REGISTER SET` (`A = 0x23`)، ثم `ACTIVE` في الدورة 2، وبيانات القراءة في 6–13 و `ACK` في 13.
 3. (اختياري) قلّل `Retention limit` إلى 100 مع ترك `Refresh interval` 40 → يظهر تحذير أن الـ sweep (`640`) أطول من الـ retention (101) وستفقد بعض الصفوف بياناتها رغم أن الـ refresh مفعّل.
 
-### (8) الخاتمة (20 ثانية)
+### (9) الخاتمة (20 ثانية)
 
-- «المحرك مكتوب كدوال نقية `step(state, inputs)` منفصلة تماماً عن الواجهة، ومغطى بـ **45 اختباراً** في 6 ملفات تشمل جدول الأوامر، توقيتات BL4/BL8 والـ MRS، الـ refresh والتحكيم، والـ retention. والواجهة تعرض الحالة فقط.»
+- «المحرك مكتوب كدوال نقية `step(state, inputs)` منفصلة تماماً عن الواجهة، ومغطى بـ **63 اختباراً** في 7 ملفات تشمل جدول الأوامر، توقيتات BL4/BL8 والـ MRS، الـ refresh والتحكيم، الـ retention، والـ Gate-Level netlists. والواجهة تعرض الحالة فقط.»
 - اذكر أن الشرح الكامل في `docs/EXPLANATION_AR.md` والتشغيل عبر `npm install` ثم `npm run dev` والاختبارات عبر `npm test` والبناء عبر `npm run build`.
 
 ---
@@ -549,7 +562,7 @@ sequenceDiagram
 
 ### س2: لماذا `CS_n` منخفض دائماً حتى مع `NOP`؟
 
-- لأن جدول المحاضرة يعرّف `NOP` بأنه `L H H H` (أي `CS_n = L` و `RAS_n = CAS_n = WE_n = H`)؛ لذلك يبقى `CS_n` منخفضاً في كل الأوامر بينما تتغير `RAS_n/CAS_n/WE_n` حسب الأمر.
+- لأن جدول المحاضرة يعرّف `NOP` بأنه `L H H H` (أي `CS_n = L` و `RAS_n = CAS_n = WE_n = H`). لذلك في المشروع `CS_n` مربوط بثابت 0 (سلك tie low) ولا توجد بوابة NOT له، بينما تتغير `RAS_n/CAS_n/WE_n` حسب الأمر. الـ Gate Level يعرض هذا صراحة.
 
 ### س3: اشرح `tRCD` و `CAS latency` و `tRAS` و `tRP` و `tRC` و `tRFC`.
 
@@ -566,7 +579,7 @@ sequenceDiagram
 
 ### س5: كيف يولّد الـ Column Address Counter أعمدة الـ burst؟
 
-- عند أمر `READ`/`WRITE` يُوضع عمود البداية على `A(11:0)` ويبدأ الـ counter منه. مع كل beat يزيد العنوان `(col + beat - 1) % colCount`، فإن بدأ من العمود 10 في BL4 تكون الأعمدة 10, 11, 12, 13؛ وإذا تجاوز نهاية الصف يلف إلى 0.
+- عند أمر `READ`/`WRITE` يُوضع عمود البداية على `A(11:0)` ويبدأ الـ counter منه. مع كل beat يزيد العنوان `(col + beat - 1) % colCount`، فإن بدأ من العمود 10 في BL4 تكون الأعمدة 10, 11, 12, 13؛ وإذا تجاوز نهاية الصف يلف إلى 0. في الـ Gate Level يظهر الـ counter كأحد مدخلات Address Mux الذي يختار العمود التالي كل دورة.
 
 ### س6: ما هو الـ Mode Register ومتى يُرسل `MODE REGISTER SET`؟
 
@@ -584,7 +597,7 @@ sequenceDiagram
 
 ### س9: كيف يعمل Refresh Counter؟
 
-- يبدأ من 0. صف الـ refresh يُوضع على `A(11:0)` عبر الـ Row Address Mux أثناء `AUTO_REFRESH`. القيمة التالية `D = Q + 1` تُحسب بسلسلة ريبل: البت 0 بـ NOT، والبتات الأعلى بـ XOR مع الـ carry، والـ carry بـ AND. في **آخر دورة `REF_WAIT`** ترتفع نبضة الزيادة (`incrementPulse = 1`)، وعند الحافة الصاعدة التالية تلتقط الـ D flip-flops القيمة `D`، فيصبح `rowCounter = (rowCounter + 1) % rowCount` (يلف من 15 إلى 0)، وهو مغطى باختبارات الـ refresh.
+- يبدأ من 0. صف الـ refresh يُوضع على `A(11:0)` عبر الـ Row Address Mux أثناء `AUTO_REFRESH`. القيمة التالية `D = Q + 1` تُحسب بسلسلة ريبل: البت 0 بـ NOT، والبتات الأعلى بـ XOR مع الـ carry، والـ carry بـ AND. في **آخر دورة `REF_WAIT`** ترتفع نبضة الزيادة (`incrementPulse = 1`)، وعند الحافة الصاعدة التالية تلتقط الـ D flip-flops القيمة `D`، فيصبح `rowCounter = (rowCounter + 1) % rowCount` (يلف من 15 إلى 0). كل هذا معروض في بطاقة Refresh counter في الـ Gate Level ومغطى باختبارات.
 
 ### س10: ماذا يحدث بالضبط من الدورة 40 إلى 49 (بدون طلبات CPU)؟
 
@@ -619,34 +632,38 @@ sequenceDiagram
 
 - `step` يعمل على نسخ (clones) من المصفوفة والكائنات القابلة للتعديل، ثم يُرجع كائن `SimState` جديداً بالكامل. يوجد اختبار يجمّد الحالة بعمق (`deepFreeze`) ثم ينفذ `step` ويتأكد من عدم حدوث أي تعديل. ولا توجد عشوائية أو `Date.now()` داخل الـ core، لذلك نفس تسلسل المدخلات يعطي دائماً نفس النتائج (اختبار determinism).
 
-### س17: ما الفرق بين `BUSY` و `ACTIVE` و `REFRESHING` و `REFRESH_PENDING`؟ وما علاقتها بـ `READY`؟
+### س17: كيف يعمل تبويب Gate Level؟ وهل هو محاكاة منفصلة؟
+
+- لا، ليست محاكاة منفصلة. `src/core/gates.ts` دوال نقية تأخذ `SimState` وتعيد خمس شبكات (netlists): Address Mux (بوابات AND لمصادر row/column/refresh/mode ثم OR)، Row Decoder (NOT + AND لكل word line مع enable)، Refresh Counter (NOT/XOR/AND + D flip-flops مع increment pulse)، Arbiter (NAND + NOT لطلب الـ refresh، وأولوية له، و READY/BUSY)، Command Encoder (state flags + op → بوابات OR ثم NOT للأطراف، و `CS_n` مربوط بـ 0). الواجهة ترسم رموز البوابات الحقيقية وتكتب 0/1 على كل سلك. اختبارات `gates.test.ts` (18 اختباراً) تتحقق من تطابق هذه الشبكات مع المحرك في كل دورة.
+
+### س18: ما الفرق بين `BUSY` و `ACTIVE` و `REFRESHING` و `REFRESH_PENDING`؟ وما علاقتها بـ `READY`؟
 
 - `ACTIVE`: الـ FSM يخدم قراءة/كتابة (من `MODE_SET`/`ACTIVE` حتى `PRE_WAIT`).
 - `REFRESHING`: الـ FSM ينفذ refresh (`AUTO_REFRESH` أو `REF_WAIT`).
 - `REFRESH_PENDING`: المؤقت انتهى والـ refresh ينتظر `IDLE` (لن يبدأ أثناء burst).
 - `BUSY`: كل ما سبق + وجود refresh معلّق + وجود طلب CPU في `cpu.pending` + أي حالة غير `IDLE`. و `READY = !BUSY`.
 
-### س18: هل يؤثر `clockPeriodNs` على عمل الدائرة؟
+### س19: هل يؤثر `clockPeriodNs` على عمل الدائرة؟
 
 - لا. المحاكاة تعمل بالدورات (cycles) فقط. `clockPeriodNs` يُستخدم في العرض والحسابات (تحويل الدورات إلى ns/µs/ms، الحساب الواقعي في Refresh & math، وحاسبات Lecture Examples). تغييره لا يغير عدد الدورات ولا الحالات. عند `7.5 ns` التردد `≈ 133.33 MHz`.
 
-### س19: لماذا يجب أن يعود `REQ` إلى 0 بعد `ACK`؟
+### س20: لماذا يجب أن يعود `REQ` إلى 0 بعد `ACK`؟
 
 - يوجد علم `reqArmed` في `state.cpu`: يُلتقط الطلب عند `REQ = 1` ثم يصبح `reqArmed = false`. لا يعود `true` إلا عندما يُرى `REQ = 0` في دورة. لذلك بقاء `REQ` مرتفعاً بعد `ACK` لا يُنشئ طلباً ثانياً. واجهة الاستخدام تضيف أيضاً دورة `REQ = 0` إلزامية بعد `ACK` قبل عرض طلب جديد.
 
-### س20: لماذا نعرض مصفوفة 16×16 فقط بينما الناقل معنون `A(11:0)`؟
+### س21: لماذا نعرض مصفوفة 16×16 فقط بينما الناقل معنون `A(11:0)`؟
 
-- المحاضرة طلبت مصفوفة 16×16 للوضوح مع تسمية النواقل الحقيقية `A(11:0)` و `D(7:0)`. المحاكي يعرض 16×16 خلية افتراضية (rowBits = 4، colBits = 4 → عنوان منطقي 8 بت)، بينما ناقل العنوان في الرسومات يحمل التسمية `A(11:0)` والقيم المنطقية تُمدَّد بالأصفار حتى 12 بت. يمكن توسيع الهندسة في الإعدادات حتى 32×32=`2^5 × 2^5` (10 بت عنوان منطقي) ولا تزال ضمن 12 بت.
+- المحاضرة طلبت مصفوفة 16×16 للوضوح مع تسمية النواقل الحقيقية `A(11:0)` و `D(7:0)`. المحاكي يعرض 16×16 خلية افتراضية (rowBits = 4، colBits = 4 → عنوان منطقي 8 بت)، بينما ناقل العنوان في الرسومات يحمل التسمية `A(11:0)` والقيم المنطقية تُمدَّد بالأصفار حتى 12 بت (وأعلى 7 بتات تبقى صفراً في عرض الـ Gate Level). يمكن توسيع الهندسة في الإعدادات حتى 32×32=`2^5 × 2^5` (10 بت عنوان منطقي) ولا تزال ضمن 12 بت.
 
-### س21: كيف تغيّر أبعاد المصفوفة أو طول الـ burst؟
+### س22: كيف تغيّر أبعاد المصفوفة أو طول الـ burst؟
 
 - من تبويب `Settings`: `rowBits` و `colBits` بين 2 و 5 → `rowCount = 2^rowBits` و `colCount = 2^colBits` وعرض العنوان = `rowBits + colBits`. و `Burst length` إما 4 أو 8. عند اختيار BL8 يصبح `tRC = max(tRAS + tRP, tRCD + CL + 8) = 12` دورة بالإعداد الافتراضي، وأول عملية وصول ترسل `MODE REGISTER SET` (`0x23`) قبل `ACTIVE`، بينما العمليات التالية لا تعيده. و `CAS latency` من 1 إلى 4.
 
-### س22: ماذا لو كان الـ sweep أطول من الـ retention؟
+### س23: ماذا لو كان الـ sweep أطول من الـ retention؟
 
 - الـ sweep = `refreshIntervalCycles × rowCount`؛ يجب أن يبقى أقل من نافذة الـ retention وإلا لن يصل الـ refresh إلى كل صف في وقته وستتلف بعض الصفوف رغم أن الـ refresh مفعّل. لوحة Refresh & math و Settings تعرضان تحذيراً أحمر عندما يتجاوز الـ sweep الحد. بالإعداد الافتراضي `16 × 40 = 640 ≤ 801` فلا مشكلة.
 
-### س23: ما الفرق بين Interleaved memory و DDR و RDRAM؟
+### س24: ما الفرق بين Interleaved memory و DDR و RDRAM؟
 
 - **Interleaved memory:** توزيع العناوين المتتالية على banks مختلفة بحيث يتداخل الوصول لبنك مع حساب/فتح بنك آخر → إخفاء زمن الوصول دون تسريع المصفوفة نفسها.
 - **DDR SDRAM:** نفس بنية أوامر الـ SDRAM تقريباً لكن البيانات تُنقل على حافتي الساعة (نقلان لكل دورة) → مضاعفة الـ bandwidth (533 → 1066 MB/s في المثال) مع تعقيد إشارات أعلى.
@@ -659,12 +676,12 @@ sequenceDiagram
 ```bash
 npm install        # تثبيت الحزم
 npm run dev        # تشغيل الواجهة (Vite) على http://localhost:5173
-npm test           # تشغيل 45 اختباراً (Vitest)
+npm test           # تشغيل 63 اختباراً (Vitest)
 npm run build      # فحص TypeScript + بناء الإنتاج في dist/
 npm run preview    # معاينة نسخة الإنتاج
 ```
 
-ملفات الاختبارات (كلها على الـ core النقي — 6 ملفات، 45 اختباراً):
+ملفات الاختبارات (كلها على الـ core النقي — 7 ملفات، 63 اختباراً):
 
 | الملف | عدد الاختبارات | ماذا تغطي؟ |
 | --- | --- | --- |
@@ -674,6 +691,7 @@ npm run preview    # معاينة نسخة الإنتاج
 | `src/core/refresh.test.ts` | 10 | `AUTO REFRESH` كل 40 دورة خاملة؛ `AUTO_REFRESH c40, REF_WAIT c41–c48, IDLE c49`؛ زيادة الـ row counter ودورانه؛ بقاء كل الخلايا سليمة 900 دورة مع الـ refresh؛ أولوية الـ refresh المعلّق على طلب CPU في `IDLE`؛ عدم مقاطعة الـ refresh للـ burst؛ مسار P3 (AUTO REFRESH c1، انتظار القراءة، ACK c18)؛ إلغاء refresh معلّق عند التعطيل أثناء access؛ استخدام `tRFC`؛ توقيت P1 (ACK c6) و P2 (بيانات c5–c8 و ACK c8). |
 | `src/core/retention.test.ts` | 7 | سليم عند 800 وتالف عند 801 مع تعطيل الـ refresh؛ تحذير تعطيل الـ refresh وإيقاف المؤقت؛ الإبلاغ عن قراءة تالفة وعدم إصلاحها؛ ثبات التلف بعد الـ refresh؛ كتابة burst تُصلح فقط الخلايا التي تلمسها؛ حماية الصف النشط وبقاء الصفوف غير الملموسة تتلف؛ حد retention مخصص يتلف عند `limit + 1` بالضبط. |
 | `src/core/engine.test.ts` | 6 | عدم تعديل الحالة المُدخلة (frozen state)، الحتمية (determinism)، حدود الـ trace والـ log، ثوابت الحالة (`READY/BUSY/ACTIVE/REFRESHING`)، دوال الـ selectors (`getSelectedCell` للطلب المنتظر والنشط، والكتل والمسار المضوء). |
+| `src/core/gates.test.ts` | 18 | بدائيات البوابات (NOT/AND/OR/XOR/NAND/NOR وكل قيمة مشتقة 0 أو 1)؛ Address Mux (حدود AND-OR واختيار row/column/mode/refresh)؛ Row Decoder (المتممات و word lines one-hot مع enable)؛ Refresh Counter (`D = Q + 1` بسلسلة carry، نبضة الزيادة فقط في آخر `REF_WAIT`، والدوران)؛ Arbiter (منح one-hot، أولوية refresh، READY/BUSY)؛ Command Encoder (تطابق الأطراف مع المحرك في كل دورة، وكل أمر one-hot، و `CS_n` منخفض مع NOP)؛ `deriveGateNets` كحزمة واحدة. |
 
 ---
 
@@ -698,4 +716,4 @@ npm run preview    # معاينة نسخة الإنتاج
 | السيناريوهات | P1 يتوقف عند #6 · P2 عند #8 · P3 عند #18 · P4 عند #801 (256 خلية تالفة) |
 | الحساب الواقعي | `64 ms / 4096 = 15.625 µs` → `2083.33` → **2083 دورة** → sweep ≈ 63.99 ms |
 | Lecture Examples | 16.67 / 66.67 / 88.89 / 133.07 MB/s · 533 / 1066 MB/s · 31.25 µs و 245.76 µs |
-| الاختبارات | 45 اختباراً في 6 ملفات (آخر تشغيل: كلها ناجحة) |
+| الاختبارات | 63 اختباراً في 7 ملفات (آخر تشغيل: كلها ناجحة) |

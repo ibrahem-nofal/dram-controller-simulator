@@ -6,6 +6,13 @@ The simulation engine is a **pure, deterministic TypeScript core** (`src/core`) 
 
 > Arabic explanation for the discussion / presentation: [`docs/EXPLANATION_AR.md`](docs/EXPLANATION_AR.md)
 
+## Version history
+
+| Version | What changed |
+| --- | --- |
+| `v2.1` | Base SDRAM controller simulator: SDRAM commands, BL4/BL8 burst, mode register, refresh and retention, single-screen dashboard. |
+| `v2.2` | Added the Gate Level tab: address multiplexer, row decoder, refresh counter, arbiter and command encoder drawn as live logic gates, with the highlighted command truth table. |
+
 ---
 
 ## Quick start
@@ -15,7 +22,7 @@ Requirements: Node.js 20+ and npm (developed with Node 26 / npm 11).
 ```bash
 npm install
 npm run dev        # start the Vite dev server (http://localhost:5173)
-npm test           # run the Vitest suite (45 tests in 6 files)
+npm test           # run the Vitest suite (63 tests in 7 files)
 npm run build      # type-check (tsc -b) and produce dist/
 npm run preview    # serve the production build locally
 npm run test:watch # watch mode while editing the core
@@ -27,19 +34,20 @@ Stack: React 18, TypeScript 5.7 (`strict`), Vite 6, Tailwind CSS 3.4 (class-base
 
 ## What the simulator shows
 
-- **Top bar (single-screen dashboard)** — brand, a one-line explanation of the current cycle, cycle badge, shortcuts to the inspector tabs (`Log`, `Examples`, `Settings`, `Refresh math`) and the theme toggle; row 2 has the CPU address (hex/binary, optional `0x`/`0b` prefix), write data, `Read` / `Write`, `Run` / `Pause`, `Step`, `Reset`, a logarithmic speed slider (1 – 1200 cycles/s), the four guided scenario buttons (`P1`–`P4`), the `REF ON/OFF` switch and the status lamps.
+- **Top bar (single-screen dashboard)** — brand, a one-line explanation of the current cycle, cycle badge, shortcuts to the six inspector tabs (`Log`, `Examples`, `Gate level`, `Settings`, `Refresh math`) and the theme toggle; row 2 has the CPU address (hex/binary, optional `0x`/`0b` prefix), write data, `Read` / `Write`, `Run` / `Pause`, `Step`, `Reset`, a logarithmic speed slider (1 – 1200 cycles/s), the four guided scenario buttons (`P1`–`P4`), the `REF ON/OFF` switch and the status lamps.
 - **Status lamps** — `READY`, `BUSY`, `ACTIVE`, `REFRESHING`, `REF_PEND` (hover for the full meaning and condition). The live command pins, `A(11:0)` source, `D(7:0)` owner and mode register appear in the block diagram's live-interface panel and in the timing diagram.
 - **Animated SDRAM block diagram** — the controller sits outside the SDRAM: `CPU`, `Arbiter`, `Control logic` (FSM), `Command encoder`, `Refresh timer` and a `Live interface` readout drive `CLK`, `CS_n`, `WE_n`, `RAS_n`, `CAS_n`, `A(11:0)` and `D(7:0)`. Inside the SDRAM: `Address register`, `Control logic`, `Row address mux`, `Column address counter`, `Refresh counter`, `Column decoder`, `I/O logic`, `Data input register`, `Data output register`, `Row address latches`, `Row decoder` and the `16×16` `Memory cell array`. Active blocks and data paths glow.
 - **FSM diagram** — the eleven states `IDLE`, `MODE_SET`, `ACTIVE`, `ROW_WAIT`, `COL_CMD`, `CAS_WAIT`, `DATA`, `PRECHARGE`, `PRE_WAIT`, `AUTO_REFRESH`, `REF_WAIT` with the current state, transition, operation and `elapsed/duration`.
 - **Live timing diagram** — the last 38 clock cycles of `CLK`, `REQ`, decoded `CMD`, `CS_n`, `RAS_n`, `CAS_n`, `WE_n`, `A(11:0)`, `COL CTR`, `D(7:0)`, `ACK`, `BUSY`, `REFRESHING`, `REF_PEND` and the FSM state strip; hover any cycle for its exact values.
 - **Address breakdown** — binary view with row bits and column bits colour-coded, row/column values, and the current source on `A(11:0)` (row, column counter, refresh row or mode word).
 - **Memory grid** — `16×16` array labelled `A(11:0)` / `D(7:0)` with the burst column window highlighted (consecutive columns the burst will touch), target row/column, selected cell, refreshing row, per-row age and corrupted-cell shading; click a cell to copy its address into the address field.
-- **Inspector drawer with five tabs**:
+- **Inspector drawer with six tabs**:
   1. **Event log** — every arbitration decision, command, beat, ACK and retention failure, with All / Access / Refresh / Warnings filters.
   2. **Lecture Examples** — three editable calculators (byte rate, bandwidth, refresh schedule) that reproduce the lecture numbers by default, plus an interleaved / DDR / RDRAM comparison.
-  3. **Address** — detailed row/column breakdown.
-  4. **Refresh & math** — `Automatic refresh` switch, refresh statistics, the real-world 64 ms / 4096 rows / 2083-cycle calculation, live sweep/retention numbers and the guided-scenario cards.
-  5. **Settings** — validated editing of geometry, burst/access timing, refresh, retention and clock period, with a derived summary and `Apply & reset`.
+  3. **Gate Level** — five live logic-gate schematics (address mux, row decoder, refresh counter, arbiter, command encoder) drawn with real AND, OR, XOR, NAND, NOR, NOT and D flip-flop symbols, with 0/1 values on every wire driven by the running simulation, and the command truth table with the active command row highlighted.
+  4. **Address** — detailed row/column breakdown.
+  5. **Refresh & math** — `Automatic refresh` switch, refresh statistics, the real-world 64 ms / 4096 rows / 2083-cycle calculation, live sweep/retention numbers and the guided-scenario cards.
+  6. **Settings** — validated editing of geometry, burst/access timing, refresh, retention and clock period, with a derived summary and `Apply & reset`.
 - **Dark / light theme** — dark by default, remembered in `localStorage`.
 
 ### Keyboard shortcuts
@@ -81,7 +89,7 @@ Levels are listed in the order `CS_n RAS_n CAS_n WE_n` (`L` = 0, drives the comm
 | `AUTO REFRESH` | L | L | L | H | `AUTO_REFRESH` state: refresh row on `A(11:0)` |
 | `MODE REGISTER SET` | L | L | L | L | `MODE_SET` state: mode word on `A(11:0)` |
 
-`CS_n` is tied low for every command including `NOP` (`L H H H`), exactly as in the course table. `encodeCommand` / `decodeCommand` in `src/core/commands.ts` round-trip every row.
+`CS_n` is tied low for every command including `NOP` (`L H H H`), exactly as in the course table. `encodeCommand` / `decodeCommand` in `src/core/commands.ts` round-trip every row, and the gate-level command encoder reproduces the same pins with gates.
 
 ### Pin / signal summary
 
@@ -116,7 +124,7 @@ col =  A        & (colCount - 1)          // low bits:  A[colBits-1 : 0]
 
 Defaults: 16 rows × 16 columns × 8 bits, `A[7:4]` = row, `A[3:0]` = column. Example: `0x3A = 0011 1010` → row 3, column 10. `composeAddress(row, col)` is the inverse. The geometry is configurable (`rowBits`, `colBits` each 2–5), and the display array shows 16 × 16 cells for clarity while the buses keep the lecture labels `A(11:0)` and `D(7:0)`.
 
-- A burst starts at `col` and visits `burstLength` consecutive columns, wrapping inside the row (`(col + beat - 1) % colCount`). The **column address counter** supplies the next column on each beat; the block diagram and timing diagram show its live value.
+- A burst starts at `col` and visits `burstLength` consecutive columns, wrapping inside the row (`(col + beat - 1) % colCount`). The **column address counter** supplies the next column on each beat; the block diagram, timing diagram and gate-level address mux show its live value.
 - **Write burst:** the same byte is written to every beat (columns `col … col + BL - 1`), starting on the `WRITE` cycle itself (write latency 0).
 - **Read burst:** data appears after CAS latency; each beat returns the value of its own column, so the first beat is the cell at `col`, the second at `col + 1`, etc. `lastResult.data` is the first beat.
 - **Mode register word:** `A[2:0]` = burst-length code (`010` = 4, `011` = 8), `A[6:4]` = CAS latency. BL4 / CL2 = `0x22`, BL8 / CL2 = `0x23`. The mode register powers up at **BL4 / CL2**; if the active configuration asks for a different burst length or CAS latency, the first CPU access is preceded by a `MODE REGISTER SET` cycle (`MODE_SET` state) and later accesses do not repeat it.
@@ -333,6 +341,20 @@ Three editable calculators (each with **Reset defaults**) plus a comparison sect
 
 ---
 
+## Gate Level tab
+
+`src/core/gates.ts` is a **pure combinational/sequential derivation over `SimState`** — no separate gate state exists. `deriveGateNets(state)` returns five netlists that the `GateLevel` component draws as real SVG gate symbols with live 0/1 wire labels (blue = logic 1, dim = logic 0):
+
+1. **Address multiplexer** — for each address bit, four AND product terms (`rowBit·rowSel`, `colBit·colSel`, `refBit·refSel`, `modeBit·modeSel`) feed a 4-input OR; the selected value appears on `A(11:0)` and the outputs are assembled into the live `A` bus value. Covers row, column counter, refresh counter row and mode-register word (bits 0–6, zero-extended to 12).
+2. **Row decoder** — each row bit is inverted by a NOT gate; one AND gate per word line (`rowCount` lines) decodes the row one-hot and is enabled only while a row is open (access `ACTIVE`…`PRE_WAIT` or refresh `AUTO_REFRESH`/`REF_WAIT`).
+3. **Refresh counter** — an `n`-bit ripple incrementer: bit 0 uses a NOT gate, higher bits use XOR (`D = Q ⊕ carry`), and the carry chain uses AND gates (`carryOut = Q · carryIn`). D flip-flops capture `D = Q + 1` on the rising edge of the last `REF_WAIT` cycle, when the increment pulse is high; the counter wraps modulo `2^rowBits`.
+4. **Arbiter** — `NAND(pending, enabled)` inverted by a NOT gate forms `ref_req`; `cpu_ok = AND(cpu_req, NOT(ref_req))`; `grant_refresh = AND(idle, ref_req)`; `grant_cpu = AND(idle, cpu_ok)`; `READY = AND(idle, NOR(ref_req, cpu_req))`; `BUSY = OR(state_busy, OR(ref_req, cpu_req))`, plus live status outputs (`refreshing`, `active`, `req`, `ack`).
+5. **Command encoder** — one state flag per FSM state (exactly one is 1) and operation bits (`read`, `write`, `refresh`) feed the decoded terms `read_cmd = AND(COL_CMD, read)`, `write_cmd = AND(COL_CMD, write)`, `ACTIVE`, `PRECHARGE`, `AUTO_REFRESH`, `MODE_SET`; OR gates form `ras_low`, `cas_low`, `we_low`, each inverted by a NOT gate to drive `RAS_n`, `CAS_n`, `WE_n`; `CS_n` is tied low. A chips strip shows the state/op flags and the truth table highlights the command currently on the pins.
+
+`deriveGateNets` is tested for logical correctness against the engine on every cycle, so the schematics cannot drift away from the simulation.
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -343,7 +365,7 @@ flowchart LR
     TW[TimingSettings] --> HOOK
     RM[RefreshMath] --> HOOK
     HOOK -->|"step(state, inputs)"| CORE
-    HOOK -->|SimState| VIEWS["StatusLamps · BlockDiagram · FsmDiagram · TimingDiagram · MemoryGrid · AddressBreakdown · EventLog · RefreshMath · LectureExamples"]
+    HOOK -->|SimState| VIEWS["StatusLamps · BlockDiagram · FsmDiagram · TimingDiagram · MemoryGrid · AddressBreakdown · EventLog · RefreshMath · GateLevel · LectureExamples"]
   end
 
   subgraph CORE["Pure core — src/core (no React, no DOM)"]
@@ -355,6 +377,7 @@ flowchart LR
     MEM["memory.ts<br/>readCell · writeCell · corruptRow"]
     SEL["selectors.ts<br/>getSelectedCell · getActiveBlocks · getMaStageLabel"]
     PRE["presets.ts<br/>PRESETS metadata"]
+    GATE["gates.ts<br/>deriveGateNets · mux · decoder · counter · arbiter · encoder"]
     ENG --> CFG
     ENG --> CMD
     ENG --> ADR
@@ -371,7 +394,7 @@ Key rules that keep the project easy to reason about and to grade:
 - **Burst beats are data-driven.** A transaction stores `activeCycle`, `burstStartCycle`, `prechargeCycle`, `burstLength` and `casLatency`; beats and `ACK` are computed from `cycle` versus that window, which is what lets `PRECHARGE` overlap the read tail cleanly.
 - **State is the single source of truth.** The UI keeps no simulation logic. `useSimulator` owns the `SimState`, the animation loop (batches steps per frame according to a cycles-per-second accumulator), and the small CPU-protocol state machine (`REQ` held / one `REQ`-low re-arm cycle / one outstanding request).
 - **Bounded history.** The trace keeps the latest 96 samples (`TRACE_LIMIT`), which feeds the 38-cycle timing diagram; the log keeps the latest 240 entries (`LOG_LIMIT`).
-- **Derived values live in selectors.** `getSelectedCell`, `getActiveBlocks`, `getActivePath` and `getMaStageLabel` compute what the diagrams highlight, so the views stay declarative.
+- **Derived values live in selectors or pure netlist functions.** `getSelectedCell`, `getActiveBlocks`, `getActivePath`, `getMaStageLabel`, `deriveAddressMux`, `deriveRowDecoder`, `deriveRefreshCounter`, `deriveArbiter`, `deriveCommandEncoder` and `deriveGateNets` compute what the diagrams highlight, so the views stay declarative.
 - **Config is validated at the boundary.** `applyConfig` and `createInitialState` reject invalid configurations; the settings form shows the same messages inline and never partially applies a configuration.
 
 ### Project structure
@@ -395,6 +418,7 @@ Key rules that keep the project easy to reason about and to grade:
 │  │  ├─ engine.ts              createInitialState, step, buildSignals, burst pipeline
 │  │  ├─ selectors.ts           getSelectedCell, getActiveBlocks, getActivePath, getMaStageLabel
 │  │  ├─ presets.ts             Preset metadata
+│  │  ├─ gates.ts               Gate-level netlists (mux, decoder, refresh counter, arbiter, encoder)
 │  │  ├─ index.ts               Barrel export
 │  │  ├─ testUtils.ts           Shared test helpers (runAccessStates, stepIdle, deepFreeze)
 │  │  ├─ address.test.ts        (10 tests)
@@ -402,7 +426,8 @@ Key rules that keep the project easy to reason about and to grade:
 │  │  ├─ timing.test.ts         (8 tests)
 │  │  ├─ refresh.test.ts        (10 tests)
 │  │  ├─ retention.test.ts      (7 tests)
-│  │  └─ engine.test.ts         (6 tests)
+│  │  ├─ engine.test.ts         (6 tests)
+│  │  └─ gates.test.ts          (18 tests)
 │  └─ ui/
 │     ├─ useSimulator.ts        State, run loop, CPU request protocol, presets
 │     ├─ format.ts              Input parsing/formatting, FSM labels, speed mapping
@@ -412,6 +437,7 @@ Key rules that keep the project easy to reason about and to grade:
 │        ├─ Panel.tsx, icons.tsx, TopBar.tsx, StatusLamps.tsx, Drawer.tsx
 │        ├─ BlockDiagram.tsx, FsmDiagram.tsx, TimingDiagram.tsx, MemoryGrid.tsx
 │        ├─ AddressBreakdown.tsx, EventLog.tsx, RefreshMath.tsx, TimingSettings.tsx
+│        ├─ GateLevel.tsx       Live SVG gate schematics + command truth table
 │        └─ LectureExamples.tsx Byte-rate / bandwidth / refresh calculators + comparison
 └─ dist/                        Production build (after npm run build)
 ```
@@ -445,7 +471,7 @@ Per-step inputs are `SimInputs = { req, rw, addr, data, refreshEnabled }`; `refr
 npm test
 ```
 
-**45 tests in 6 files**, all against the pure core (no browser or React involved):
+**63 tests in 7 files**, all against the pure core (no browser or React involved):
 
 | File | Tests | Coverage |
 | --- | --- | --- |
@@ -455,6 +481,7 @@ npm test
 | `src/core/refresh.test.ts` | 10 | AUTO REFRESH every 40 idle cycles (40, 80, …); `AUTO_REFRESH c40, REF_WAIT c41–c48, IDLE c49`; row counter progression and wrap-around; 900 cycles with refresh enabled keep all cells intact; pending refresh beats a waiting CPU request in IDLE; refresh never interrupts a burst; P3 trace (AUTO REFRESH c1, CPU read waits, ACK c18); cancelling a pending refresh mid-access; `tRFC` recovery; P1 write ACK c6 and P2 read data c5–c8 / ACK c8. |
 | `src/core/retention.test.ts` | 7 | Intact at age 800 and corrupted at 801 with refresh disabled; disabled-refresh warning and paused countdown; corrupted read reported and not repaired; corrupted flags survive refresh; a write burst repairs only the cells it touches; active row kept fresh while untouched rows expire; custom retention limit corrupts at exactly limit + 1. |
 | `src/core/engine.test.ts` | 6 | `step` does not mutate a deeply frozen state; identical input sequences produce identical states; trace and log limits; READY/BUSY/ACTIVE/REFRESHING invariants hold over long runs; `getSelectedCell` for pending and active requests; active blocks and FSM path selectors. |
+| `src/core/gates.test.ts` | 18 | Gate primitives (NOT/AND/OR/XOR/NAND/NOR truth tables, every derived net is 0 or 1); address mux product terms and live selection (row at ACTIVE, column during READ, mode word at MRS, refresh row at AUTO REFRESH); row decoder complements and one-hot word lines enabled only while a row is open; refresh counter `D = Q + 1` ripple chain, increment pulse only on the last `REF_WAIT` cycle and wrap-around; arbiter one-hot grants, refresh priority and READY/BUSY; command encoder matches the engine on every simulated cycle and asserts each one-hot command term; `deriveGateNets` bundle. |
 
 ---
 
@@ -464,13 +491,14 @@ npm test
 - **Latency and timing identities.** Row cycle `tRC = max(tRAS + tRP, tRCD + CL + BL)` so both the row-active/precharge requirement and the full burst window are respected. `PRECHARGE` is issued at `ACTIVE + tRC − tRP`; read bursts may still be streaming data beats when it happens because the data pipeline is generated from the burst window, not from the FSM state.
 - **Write latency 0.** A write burst drives data from the `WRITE` command cycle onward (beats on `tRCD`, `tRCD+1`, … offsets from `ACTIVE`); reads deliver data after `tRCD + CL`. `ACK` is always the last beat.
 - **Lazy mode-register load.** The mode register powers up at BL4 / CL2. The first access after reset or a config change emits `MODE REGISTER SET` before `ACTIVE` when `burstLength` or `casLatency` differs; otherwise no MRS is emitted. `tRC` is derived from the configured burst length / CAS latency, and the transaction carries its own `burstLength` / `casLatency` from the loaded mode register.
-- **`CS_n` tied low.** The course table lists `NOP` as `L H H H`, so every command including NOP keeps `CS_n` low.
+- **`CS_n` tied low.** The course table lists `NOP` as `L H H H`, so every command including NOP keeps `CS_n` low; the command encoder models this with a constant-0 wire instead of a bogus NOT gate.
 - **Refresh is non-preemptive and beats the CPU in IDLE.** Every access and refresh is atomic, and the worst-case wait for a CPU request is one refresh (`tRFC = 9` cycles by default), which is the intended lesson of the arbitration logic.
 - **Refresh counter through the row mux.** `AUTO REFRESH` places the refresh counter's row on `A(11:0)` through the same row address mux used by `ACTIVE`; the counter increments only at the end of `REF_WAIT` (on its last cycle the increment pulse is high and D flip-flops capture `Q + 1`).
 - **Retention is a per-row age counter.** Real cell-level charge decay is abstracted into "an untouched row expires after `retentionLimitCycles + 1` cycles"; this makes data loss deterministic and reproducible at exactly cycle 801. The row being accessed or refreshed is protected so its own operation never causes it to expire.
 - **Corruption never repairs itself.** Refresh only restores charge in a healthy cell; once a cell is flagged corrupted, only a write burst to that specific cell clears the flag. Reads still return the stale stored value (flagged) so the loss is observable.
 - **Data bus ownership.** The bus is modelled as `{ owner: 'controller' | 'dram' | null, value, beat }`, which makes write bursts, read bursts and High-Z directly visible in the UI without electrical-level modelling.
 - **Re-arm cycle.** The controller requires `REQ` to go low before a new request is latched; the UI enforces one outstanding request and inserts a single low cycle after each `ACK`.
+- **Gate level is derived, not simulated separately.** `gates.ts` recomputes every wire from `SimState` with pure boolean functions and a few structural helper nets (select lines, carry chain, state flags). The drawing is a pure function of those nets, so the schematics always agree with the engine.
 - **`clockPeriodNs` is cosmetic.** It converts cycles to nanoseconds in labels, the real-world refresh card and the Lecture Examples calculators; timing behaviour is expressed purely in clock cycles, so changing the clock frequency does not change the FSM.
 - **Fixed data width in the UI.** The core supports 4–16-bit words, but the UI fixes `dataBits` at 8 to match `D(7:0)`; the display array stays 16 × 16 while the configured logical geometry can vary from 4 × 4 to 32 × 32 cells.
 - **Demo refresh constants.** 40-cycle refresh interval, `tRFC = 9` and 800-cycle retention are deliberately tiny compared to real hardware so refreshes, full sweeps and data loss can be demonstrated in seconds. The real 64 ms / 4096 rows / 2083-cycle calculation is shown alongside for contrast, and the Lecture Examples tab adds the 128 ms / 4096 rows / 60 ns exercise.
