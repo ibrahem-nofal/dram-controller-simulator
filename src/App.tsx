@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import { deriveConfig } from './core';
 import { AddressBreakdown } from './ui/components/AddressBreakdown';
 import { BlockDiagram } from './ui/components/BlockDiagram';
@@ -35,6 +35,7 @@ export default function App() {
   const [expanded, setExpanded] = useState<PanelKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('log');
+  const [gateOpen, setGateOpen] = useState(false);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -62,6 +63,20 @@ export default function App() {
 
   const closeDrawer = () => {
     setDrawerOpen(false);
+    const trigger = lastTriggerRef.current;
+    lastTriggerRef.current = null;
+    if (trigger && document.contains(trigger)) trigger.focus();
+  };
+
+  const openGates = () => {
+    lastTriggerRef.current = document.activeElement as HTMLElement | null;
+    setExpanded(null);
+    setDrawerOpen(false);
+    setGateOpen(true);
+  };
+
+  const closeGates = () => {
+    setGateOpen(false);
     const trigger = lastTriggerRef.current;
     lastTriggerRef.current = null;
     if (trigger && document.contains(trigger)) trigger.focus();
@@ -99,7 +114,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (expanded || drawerOpen) return;
+      if (expanded || drawerOpen || gateOpen) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -126,7 +141,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [running, start, pause, stepOnce, resetSimulation, expanded, drawerOpen]);
+  }, [running, start, pause, stepOnce, resetSimulation, expanded, drawerOpen, gateOpen]);
 
   const derived = deriveConfig(state.config);
   const handlePickCell = (address: number) => {
@@ -151,6 +166,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         onOpenDrawer={openDrawer}
+        onOpenGates={openGates}
       />
 
       <main className="dash-grid" aria-label="Simulator dashboard">
@@ -196,9 +212,6 @@ export default function App() {
         <div className="drawer-pane-host" hidden={drawerTab !== 'examples'}>
           <LectureExamples state={state} />
         </div>
-        <div className="drawer-pane-host" hidden={drawerTab !== 'gates'}>
-          <GateLevel state={state} />
-        </div>
         <div className="drawer-pane-host" hidden={drawerTab !== 'address'}>
           <AddressBreakdown state={state} inputAddress={sim.parsedAddress} />
         </div>
@@ -206,6 +219,9 @@ export default function App() {
           <TimingSettings sim={sim} />
         </div>
       </Drawer>
+
+      {gateOpen && <GateLevel sim={sim} onClose={closeGates} />}
     </div>
   );
 }
+

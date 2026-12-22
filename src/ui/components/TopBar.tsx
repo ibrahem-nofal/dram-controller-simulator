@@ -22,7 +22,7 @@ import {
 } from './icons';
 import { StatusLamps } from './StatusLamps';
 
-export type DrawerTab = 'log' | 'settings' | 'math' | 'address' | 'examples' | 'gates';
+export type DrawerTab = 'log' | 'settings' | 'math' | 'address' | 'examples';
 
 const PRESET_TONE: Record<PresetInfo['accent'], string> = {
   write: 'var(--write)',
@@ -43,9 +43,10 @@ interface TopBarProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onOpenDrawer: (tab: DrawerTab) => void;
+  onOpenGates: () => void;
 }
 
-export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer }: TopBarProps) {
+export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer, onOpenGates }: TopBarProps) {
   const { state } = sim;
   const config = state.config;
   const derived = deriveConfig(config);
@@ -120,8 +121,8 @@ export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer }: TopBarProps)
           <button
             type="button"
             className="tb-action"
-            onClick={() => onOpenDrawer('gates')}
-            title="Open the Gate Level schematics driven by the live simulation"
+            onClick={onOpenGates}
+            title="Open the full-screen connected Gate Level circuit driven by the live simulation"
           >
             <LayersIcon size={13} />
             <span>Gate level</span>

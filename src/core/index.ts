@@ -7,3 +7,4 @@ export * from './engine';
 export * from './selectors';
 export * from './presets';
 export * from './gates';
+export * from './circuit';

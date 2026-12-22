@@ -3,13 +3,12 @@ import {
   AddressIcon,
   BoltIcon,
   CloseIcon,
-  LayersIcon,
   ListIcon,
   RefreshIcon,
   SlidersIcon,
 } from './icons';
 
-export type DrawerTab = 'log' | 'settings' | 'math' | 'address' | 'examples' | 'gates';
+export type DrawerTab = 'log' | 'settings' | 'math' | 'address' | 'examples';
 
 export const DRAWER_TABS: Array<{
   id: DrawerTab;
@@ -23,12 +22,6 @@ export const DRAWER_TABS: Array<{
     label: 'Lecture Examples',
     title: 'Lecture Examples — byte rate, bandwidth & refresh calculators',
     icon: <BoltIcon size={13} />,
-  },
-  {
-    id: 'gates',
-    label: 'Gate Level',
-    title: 'Gate Level — live logic schematics of the SDRAM controller',
-    icon: <LayersIcon size={13} />,
   },
   { id: 'address', label: 'Address', title: 'Address breakdown', icon: <AddressIcon size={13} /> },
   {

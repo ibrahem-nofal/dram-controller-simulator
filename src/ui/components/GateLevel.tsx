@@ -1,1037 +1,1436 @@
-﻿import type { CSSProperties, ReactNode } from 'react';
+﻿import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import {
-  COMMAND_LABEL,
-  COMMAND_ORDER,
-  COMMAND_TABLE,
-  deriveConfig,
-  deriveGateNets,
-  formatHex,
-  type AddressMuxNets,
-  type ArbiterNets,
-  type Bit,
-  type CommandEncoderNets,
-  type FsmState,
-  type RefreshCounterNets,
-  type RowDecoderNets,
-  type SimState,
+  ADDRESS_BUS_BITS,
+  buildCircuitModel,
+  CIRCUIT_GEOM,
+  portCenterY,
+  type BlockId,
+  type CircuitBlock,
+  type CircuitModel,
+  type CircuitPort,
+  type CircuitWire,
+  type SignalGroup,
 } from '../../core';
+import { describeCycle } from '../describe';
+import { formatSpeed, speedToSlider } from '../format';
+import {
+  layoutCircuitCached,
+  wirePath,
+  type CircuitLayout,
+  type Point,
+} from '../circuitLayout';
+import type { SimulatorController } from '../useSimulator';
+import {
+  CloseIcon,
+  CollapseIcon,
+  LayersIcon,
+  PauseIcon,
+  PlayIcon,
+  ResetIcon,
+  StepIcon,
+} from './icons';
 
 // ---------------------------------------------------------------------------
-// Shared SVG primitives: live bits, wires and real gate symbols
+// Signal-group palette: colour is only used on the wire jacket and label tint.
+// The wire core itself is always bright blue (1) or grey (0).
 // ---------------------------------------------------------------------------
 
-type GateKind = 'AND' | 'OR' | 'XOR' | 'NOT' | 'NAND' | 'NOR';
+export const SIGNAL_GROUP_COLORS: Record<SignalGroup, string> = {
+  request: '#fb923c',
+  command: '#c084fc',
+  address: '#34d399',
+  refresh: '#f472b6',
+  status: '#facc15',
+};
 
-const bitFill = (bit: Bit): string => (bit ? 'var(--accent)' : 'var(--faint)');
+export const SIGNAL_GROUP_LABELS: Record<SignalGroup, string> = {
+  request: 'Request',
+  command: 'Command',
+  address: 'Address',
+  refresh: 'Refresh',
+  status: 'Status',
+};
 
-function GateBit({
-  x,
-  y,
-  bit,
-  anchor = 'middle',
-}: {
+const GROUP_ORDER: SignalGroup[] = ['request', 'command', 'address', 'refresh', 'status'];
+
+/** Above this clock rate the travelling pulse + flashes switch to colour-only updates. */
+export const PULSE_MAX_CPS = 12;
+
+/** Sequential blocks that flash on a rising clock edge. */
+const CLOCKED_BLOCKS: BlockId[] = ['fsm', 'counter', 'timer', 'memory'];
+
+const FF_BLOCKS = new Set<BlockId>(CLOCKED_BLOCKS);
+const WIDE_BLOCK_IDS: BlockId[] = ['mux', 'decoder'];
+
+const FIT = { side: 18, top: 56, bottom: 58 } as const;
+const MAX_SCALE = 3.2;
+const MINIMAP_W = 176;
+const MINIMAP_H = 84;
+
+// ---------------------------------------------------------------------------
+// Camera helpers
+// ---------------------------------------------------------------------------
+
+interface Camera {
   x: number;
   y: number;
-  bit: Bit;
-  anchor?: 'start' | 'middle' | 'end';
-}) {
-  return (
-    <text
-      x={x}
-      y={y}
-      textAnchor={anchor}
-      className="gate-bit"
-      style={{ fill: bitFill(bit), fontWeight: bit ? 800 : 600 }}
-    >
-      {bit}
-    </text>
-  );
+  scale: number;
 }
 
-function Wire({
-  d,
-  bit,
-  arrow = false,
-}: {
-  d: string;
-  bit: Bit;
-  arrow?: boolean;
-}) {
-  return (
-    <path
-      d={d}
-      className={`gate-wire ${bit ? 'is-one' : 'is-zero'}`}
-      markerEnd={arrow ? 'url(#gate-arrow)' : undefined}
-    />
-  );
+interface ViewSize {
+  w: number;
+  h: number;
 }
 
-interface GateProps {
-  kind: GateKind;
+function availableArea(size: ViewSize): { x: number; y: number; w: number; h: number } {
+  return {
+    x: FIT.side,
+    y: FIT.top,
+    w: Math.max(120, size.w - FIT.side * 2),
+    h: Math.max(120, size.h - FIT.top - FIT.bottom),
+  };
+}
+
+export function fitCamera(layout: Pick<CircuitLayout, 'width' | 'height'>, size: ViewSize): Camera {
+  const area = availableArea(size);
+  const scale = Math.min(area.w / layout.width, area.h / layout.height);
+  return {
+    x: layout.width / 2 - (area.x + area.w / 2) / scale,
+    y: layout.height / 2 - (area.y + area.h / 2) / scale,
+    scale,
+  };
+}
+
+function blockCamera(block: { x: number; y: number; width: number; height: number }, size: ViewSize): Camera {
+  const area = availableArea(size);
+  const scale = Math.min(MAX_SCALE, area.w / (block.width + 84), area.h / (block.height + 84));
+  const cx = block.x + block.width / 2;
+  const cy = block.y + block.height / 2;
+  return {
+    x: cx - (area.x + area.w / 2) / scale,
+    y: cy - (area.y + area.h / 2) / scale,
+    scale,
+  };
+}
+
+function zoomAround(cam: Camera, px: number, py: number, factor: number, minScale: number): Camera {
+  const scale = Math.min(MAX_SCALE, Math.max(minScale, cam.scale * factor));
+  const wx = cam.x + px / cam.scale;
+  const wy = cam.y + py / cam.scale;
+  return { scale, x: wx - px / scale, y: wy - py / scale };
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
+  );
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!query) return;
+    const onChange = () => setReduced(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return reduced;
+}
+
+// ---------------------------------------------------------------------------
+// Standard logic gate glyphs (world coordinates)
+// ---------------------------------------------------------------------------
+
+type GlyphKind = 'and' | 'or' | 'nand' | 'nor' | 'xor' | 'not' | 'buf' | 'dff' | 'mux' | 'dec' | 'pin' | 'led';
+
+interface GlyphProps {
+  kind: GlyphKind;
   x: number;
   y: number;
   w: number;
   h: number;
-  /** Output bit of the gate; 1 illuminates the symbol. */
-  on: Bit;
-  label?: boolean;
+  on?: boolean;
 }
 
-/** Draws a real logic-gate symbol inside the bounding box (x, y, w, h). */
-function Gate({ kind, x, y, w, h, on, label = true }: GateProps) {
-  const inverted = kind === 'NAND' || kind === 'NOR' || kind === 'NOT';
-  const r = inverted ? Math.min(h * 0.16, 3.2) : 0;
-  const bw = inverted ? w - 2 * r : w;
-  let shape = '';
-  let extra = '';
-  if (kind === 'AND' || kind === 'NAND') {
-    shape = `M ${x} ${y} H ${x + bw - h / 2} A ${h / 2} ${h / 2} 0 0 1 ${x + bw - h / 2} ${
-      y + h
-    } H ${x} Z`;
-  } else if (kind === 'NOT') {
-    shape = `M ${x} ${y} L ${x + bw} ${y + h / 2} L ${x} ${y + h} Z`;
-  } else {
-    shape = `M ${x} ${y} Q ${x + bw * 0.55} ${y} ${x + bw} ${y + h / 2} Q ${
-      x + bw * 0.55
-    } ${y + h} ${x} ${y + h} Q ${x + bw * 0.3} ${y + h / 2} ${x} ${y} Z`;
-    if (kind === 'XOR') {
-      extra = `M ${x - 4.5} ${y} Q ${x + bw * 0.3 - 4.5} ${y + h / 2} ${x - 4.5} ${y + h}`;
-    }
-  }
-  const stroke = on ? 'var(--accent)' : 'var(--border-strong)';
-  const fill = on
-    ? 'color-mix(in srgb, var(--accent) 20%, var(--panel))'
-    : 'var(--panel-2)';
-
-  return (
-    <g className="gate-sym">
-      <path d={shape} fill={fill} stroke={stroke} strokeWidth={1.3} strokeLinejoin="round" />
-      {extra && (
-        <path d={extra} fill="none" stroke={stroke} strokeWidth={1.3} strokeLinecap="round" />
-      )}
-      {inverted && (
-        <circle
-          cx={x + bw + r}
-          cy={y + h / 2}
-          r={r - 0.25}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={1.3}
+function GateGlyph({ kind, x, y, w, h, on = false }: GlyphProps) {
+  const stroke = on ? 'var(--gl-on)' : 'var(--gl-ink)';
+  const fill = on ? 'var(--gl-on-soft)' : 'var(--gl-fill)';
+  const common = { stroke, fill, strokeWidth: 1.7, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
+  const bubble = kind === 'not' || kind === 'nand' || kind === 'nor';
+  const r = h * 0.17;
+  const bodyW = bubble ? w - r * 2 : w;
+  const cy = y + h / 2;
+  let body: ReactNode;
+  let outputX = x + w;
+  if (kind === 'and' || kind === 'nand' || kind === 'not') {
+    if (kind === 'not') {
+      body = <path d={`M ${x} ${y} L ${x + bodyW} ${cy} L ${x} ${y + h} Z`} {...common} />;
+    } else {
+      const arc = h / 2;
+      body = (
+        <path
+          d={`M ${x} ${y} H ${x + bodyW * 0.48} A ${arc} ${arc} 0 0 1 ${x + bodyW * 0.48} ${y + h} H ${x} Z`}
+          {...common}
         />
-      )}
-      {label && (
-        <text x={x + w / 2} y={y - 3} textAnchor="middle" className="gate-kind">
-          {kind}
-        </text>
-      )}
-    </g>
-  );
-}
-
-/** D flip-flop with D on the left, Q on the right and a rising-edge clock input. */
-function DFlipFlop({
-  x,
-  y,
-  w,
-  h,
-  index,
-  d,
-  q,
-  capture,
-}: {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  index: number;
-  d: Bit;
-  q: Bit;
-  capture: Bit;
-}) {
-  const mid = y + h / 2;
-  const stroke = capture ? 'var(--accent)' : 'var(--border-strong)';
-  const fill = capture
-    ? 'color-mix(in srgb, var(--accent) 20%, var(--panel))'
-    : 'var(--panel-2)';
-  return (
-    <g className="gate-ff">
-      <rect
-        x={x}
-        y={y}
-        width={w}
-        height={h}
-        rx={4}
-        fill={fill}
-        stroke={stroke}
-        strokeWidth={1.4}
-      />
-      <text x={x + 8} y={mid + 3} className="gate-pin" style={{ fill: bitFill(d) }}>
-        D
-      </text>
-      <text x={x + w - 8} y={mid + 3} textAnchor="end" className="gate-pin" style={{ fill: bitFill(q) }}>
-        Q
-      </text>
-      <text x={x + w / 2} y={y - 4} textAnchor="middle" className="gate-kind">
-        D-FF {index}
-      </text>
-      <text x={x + w / 2} y={y + 15} textAnchor="middle" className="gate-ff-tag">
-        bit {index}
-      </text>
-      {/* rising-edge clock triangle */}
+      );
+    }
+  } else if (kind === 'or' || kind === 'nor' || kind === 'xor') {
+    body = (
+      <>
+        {kind === 'xor' ? (
+          <path
+            d={`M ${x - bodyW * 0.1} ${y} Q ${x + bodyW * 0.16} ${cy} ${x - bodyW * 0.1} ${y + h}`}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.7}
+            strokeLinecap="round"
+          />
+        ) : null}
+        <path
+          d={`M ${x} ${y} Q ${x + bodyW * 0.56} ${y} ${x + bodyW} ${cy} Q ${x + bodyW * 0.56} ${y + h} ${x} ${y + h} Q ${x + bodyW * 0.3} ${cy} ${x} ${y} Z`}
+          {...common}
+        />
+      </>
+    );
+  } else if (kind === 'buf') {
+    body = <path d={`M ${x} ${y} L ${x + w} ${cy} L ${x} ${y + h} Z`} {...common} />;
+  } else if (kind === 'dff') {
+    body = (
+      <>
+        <rect x={x} y={y} width={w} height={h} rx={2.5} {...common} />
+        <path
+          d={`M ${x} ${y + h * 0.36} l ${h * 0.2} ${h * 0.14} l ${-h * 0.2} ${h * 0.14}`}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.6}
+          strokeLinejoin="round"
+        />
+        <path d={`M ${x - 5} ${y + h * 0.24} H ${x}`} stroke={stroke} strokeWidth={1.6} fill="none" />
+        <path d={`M ${x + w} ${y + h * 0.28} H ${x + w + 6} M ${x + w} ${y + h * 0.74} H ${x + w + 6}`} stroke={stroke} strokeWidth={1.6} fill="none" />
+      </>
+    );
+    outputX = x + w + 6;
+  } else if (kind === 'mux') {
+    body = <path d={`M ${x} ${y} L ${x + w} ${y} L ${x + w - w * 0.2} ${y + h} L ${x + w * 0.2} ${y + h} Z`} {...common} />;
+  } else if (kind === 'dec') {
+    body = (
+      <>
+        <rect x={x} y={y} width={w} height={h} rx={2.5} {...common} />
+        {[0.2, 0.5, 0.8].map((fy) => (
+          <path key={fy} d={`M ${x - 6} ${y + h * fy} H ${x}`} stroke={stroke} strokeWidth={1.6} fill="none" />
+        ))}
+        {[0.18, 0.4, 0.62, 0.84].map((fy) => (
+          <path key={fy} d={`M ${x + w} ${y + h * fy} H ${x + w + 7}`} stroke={stroke} strokeWidth={1.6} fill="none" />
+        ))}
+      </>
+    );
+    outputX = x + w + 7;
+  } else if (kind === 'pin') {
+    body = (
       <path
-        d={`M ${x} ${mid + 11} l 6 -4 v 8 Z`}
-        fill="none"
-        stroke={capture ? 'var(--accent)' : 'var(--border-strong)'}
-        strokeWidth={1.2}
+        d={`M ${x} ${y + h * 0.28} L ${x + w - h * 0.34} ${y} L ${x + w} ${cy} L ${x + w - h * 0.34} ${y + h} L ${x} ${y + h * 0.72} Z`}
+        stroke={stroke}
+        fill={fill}
+        strokeWidth={1.7}
+        strokeLinejoin="round"
       />
+    );
+  } else {
+    body = (
+      <>
+        <circle cx={x + w / 2} cy={cy} r={h / 2 - 2} stroke={stroke} fill={fill} strokeWidth={1.7} />
+        {on ? (
+          <path
+            d={`M ${x + w / 2 + h / 2 + 1} ${cy} h 5 M ${x + w / 2 - h / 2 - 1} ${cy} h -5 M ${x + w / 2} ${cy - h / 2 - 1} v -4`}
+            stroke={stroke}
+            strokeWidth={1.6}
+            strokeLinecap="round"
+          />
+        ) : null}
+      </>
+    );
+  }
+  return (
+    <g>
+      {body}
+      {bubble ? <circle cx={bodyW + x + r} cy={cy} r={r} stroke={stroke} fill={fill} strokeWidth={1.6} /> : null}
+      <line x1={outputX} y1={cy} x2={outputX + 3} y2={cy} stroke={stroke} strokeWidth={1.6} />
     </g>
   );
 }
 
-function GateCard({
-  index,
-  title,
-  subtitle,
-  meta,
-  children,
-}: {
-  index: string;
-  title: string;
-  subtitle: string;
-  meta?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="gate-card">
-      <header className="gate-card-head">
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2">
-            <span className="gate-card-index">{index}</span>
-            <h3 className="gate-card-title">{title}</h3>
-          </div>
-          <p className="gate-card-sub">{subtitle}</p>
-        </div>
-        {meta && <div className="gate-card-meta">{meta}</div>}
-      </header>
-      <div className="gate-svg-wrap">{children}</div>
-    </section>
-  );
+function hasOne(bits: Array<0 | 1> | undefined): boolean {
+  return Boolean(bits && bits.some((bit) => bit === 1));
 }
 
-function Pill({ tone, children }: { tone: string; children: ReactNode }) {
-  return (
-    <span
-      className="gate-pill"
-      style={{ '--gate-tone': tone } as CSSProperties}
-    >
-      {children}
-    </span>
-  );
-}
-
-function SvgDefs() {
-  return (
-    <defs>
-      <marker
-        id="gate-arrow"
-        viewBox="0 0 10 10"
-        refX="8"
-        refY="5"
-        markerWidth="5"
-        markerHeight="5"
-        orient="auto-start-reverse"
-      >
-        <path d="M0 0 L10 5 L0 10 Z" fill="var(--accent)" />
-      </marker>
-    </defs>
-  );
+function spread(count: number, areaX: number, areaW: number, glyphW: number): number[] {
+  if (count <= 1) return [areaX + (areaW - glyphW) / 2];
+  const step = (areaW - glyphW) / (count - 1);
+  return Array.from({ length: count }, (_, index) => areaX + step * index);
 }
 
 // ---------------------------------------------------------------------------
-// 1. Address multiplexer
+// Block schematic band: real gate symbols driven by live netlist values
 // ---------------------------------------------------------------------------
 
-function MuxSvg({ nets }: { nets: AddressMuxNets }) {
-  const rows = [...nets.bits].reverse();
-  const rowH = 44;
-  const top = 48;
-  const height = top + rows.length * rowH + 26;
-  const sx = [22, 76, 130, 184];
-  const selectBits = [nets.select.row, nets.select.col, nets.select.ref, nets.select.mode];
-  const headers = ['ROW', 'COL', 'REF', 'MODE'];
-  const outY = height - 10;
+function BlockSchematic({ model, block }: { model: CircuitModel; block: CircuitBlock }) {
+  const bandX = block.x + 10;
+  const bandY = block.y + CIRCUIT_GEOM.header;
+  const bandW = block.width - 20;
+  const bandH = block.schematicHeight;
+  const nets = model.nets;
+  const status = model.status;
+  const glyphH = 24;
+  const gy = bandY + Math.round((bandH - glyphH) / 2);
 
-  return (
-    <svg
-      viewBox={`0 0 500 ${height}`}
-      className="gate-svg"
-      role="img"
-      aria-label={`Address multiplexer gate schematic. Active source ${nets.source ?? 'none'}, gate output value ${nets.value}.`}
-    >
-      <SvgDefs />
-      {headers.map((label, index) => (
-        <g key={label}>
-          <text x={sx[index]! + 38} y={16} textAnchor="middle" className="gate-column">
-            {label}
+  if (block.kind === 'mux') {
+    const port = model.portById['mux.A'];
+    const bits = port?.bits ?? [];
+    if (!block.expanded) {
+      const bit = bits[0] ?? 0;
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="mux" x={bandX + 6} y={bandY + 9} w={40} h={22} on={bit === 1} />
+          <text className="gl-band-text" x={bandX + 56} y={bandY + 24}>
+            {`A0 = ${bit}`}
           </text>
-          <text x={sx[index]! + 38} y={29} textAnchor="middle" className="gate-sig">
-            sel=
-            <tspan style={{ fill: bitFill(selectBits[index]!) }} fontWeight={800}>
-              {selectBits[index]}
-            </tspan>
+          <text className="gl-band-hint" x={bandX + bandW - 2} y={bandY + 24} textAnchor="end">
+            ▸
+          </text>
+          <text className="gl-band-sub" x={bandX + 8} y={bandY + 47}>
+            {`×${ADDRESS_BUS_BITS} bits`}
           </text>
         </g>
-      ))}
-      <text x={294} y={16} textAnchor="middle" className="gate-column">
-        4-input OR
-      </text>
-      <text x={384} y={16} textAnchor="middle" className="gate-column">
-        A bus bit
-      </text>
+      );
+    }
+    return (
+      <g className="gl-schematic">
+        {Array.from({ length: ADDRESS_BUS_BITS }, (_, index) => {
+          const bit = bits[index] ?? 0;
+          const rowY = bandY + 12 + index * CIRCUIT_GEOM.schematicMuxRow;
+          return (
+            <g key={index}>
+              <GateGlyph kind="mux" x={bandX + 4} y={rowY + 1} w={34} h={17} on={bit === 1} />
+              <text className={`gl-band-row ${bit === 1 ? 'is-on' : ''}`} x={bandX + 48} y={rowY + 15}>
+                {`A${index} = ${bit}`}
+                {index >= model.muxBitCount ? (
+                  <tspan className="gl-band-ext"> (ext)</tspan>
+                ) : null}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    );
+  }
 
-      {rows.map((row, rowIndex) => {
-        const mid = top + rowIndex * rowH + 20;
-        const bits = [row.rowBit, row.colBit, row.refBit, row.modeBit];
-        const terms = [row.rowTerm, row.colTerm, row.refTerm, row.modeTerm];
-        const orTop = mid - 17;
-        const orInputs = [mid - 12, mid - 4, mid + 4, mid + 12];
-        const isOne = row.out === 1;
-        return (
-          <g key={row.index}>
-            <rect
-              x={2}
-              y={mid - 21}
-              width={496}
-              height={42}
-              rx={7}
-              fill={isOne ? 'var(--accent-soft)' : 'transparent'}
-              opacity={isOne ? 0.65 : 0.35}
-            />
-            <text x={10} y={mid + 3} className="gate-index">
-              b{row.index}
-            </text>
-            {bits.map((bit, sourceIndex) => {
-              const x0 = sx[sourceIndex]!;
-              const gateX = x0 + 28;
-              const inputBit = bit;
-              const selBit = selectBits[sourceIndex]!;
+  if (block.kind === 'decoder') {
+    const words = nets.decoder.wordLines;
+    if (!block.expanded) {
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="dec" x={bandX + 8} y={bandY + 8} w={40} h={22} on={hasOne(words)} />
+          <text className="gl-band-text" x={bandX + 58} y={bandY + 24}>
+            {`WL0–${model.rowCount - 1}`}
+          </text>
+          <text className="gl-band-hint" x={bandX + bandW - 2} y={bandY + 24} textAnchor="end">
+            ▸
+          </text>
+          <text className="gl-band-sub" x={bandX + 8} y={bandY + 47}>
+            {`×${model.rowCount} word lines`}
+          </text>
+        </g>
+      );
+    }
+    return (
+      <g className="gl-schematic">
+        {Array.from({ length: model.rowCount }, (_, index) => {
+          const bit = words[index] ?? 0;
+          const rowY = bandY + CIRCUIT_GEOM.schematicDecoderTop + index * CIRCUIT_GEOM.schematicDecoderRow;
+          return (
+            <g key={index}>
+              <GateGlyph kind="and" x={bandX + 4} y={rowY + 1} w={30} h={15} on={bit === 1} />
+              <text className={`gl-band-row ${bit === 1 ? 'is-on' : ''}`} x={bandX + 48} y={rowY + 15}>
+                {`WL${index}`}
+              </text>
+              <line
+                x1={bandX + 40}
+                y1={rowY + 8.5}
+                x2={bandX + 44}
+                y2={rowY + 8.5}
+                stroke={bit === 1 ? 'var(--gl-on)' : 'var(--gl-ink)'}
+                strokeWidth={1.6}
+              />
+            </g>
+          );
+        })}
+      </g>
+    );
+  }
+
+  switch (block.kind) {
+    case 'cpu': {
+      const xs = spread(4, bandX + 4, bandW - 8, 24);
+      const on = [nets.arbiter.cpuReq === 1, model.portById['cpu.rw']?.bits[0] === 1, hasOne(model.portById['cpu.addr']?.bits), hasOne(model.portById['cpu.data']?.bits)];
+      return (
+        <g className="gl-schematic">
+          {xs.map((x, index) => (
+            <GateGlyph key={index} kind="buf" x={x} y={gy} w={24} h={glyphH} on={on[index]} />
+          ))}
+        </g>
+      );
+    }
+    case 'timer':
+      return (
+        <g className="gl-schematic">
+          <path
+            d={`M ${bandX + 2} ${gy + 14} v -8 h 9 v 16 h 9 v -16 h 9 v 16 h 9 v -8`}
+            fill="none"
+            stroke="var(--gl-ink)"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <GateGlyph kind="dff" x={bandX + 64} y={gy} w={28} h={glyphH} on={nets.arbiter.refreshPending === 1} />
+          <GateGlyph kind="dff" x={bandX + 108} y={gy} w={28} h={glyphH} on={nets.arbiter.refreshEnabled === 1} />
+        </g>
+      );
+    case 'counter': {
+      const q = nets.counter.bits.map((item) => item.q);
+      const xs = spread(4, bandX + 8, bandW - 42, 26);
+      return (
+        <g className="gl-schematic">
+          {xs.map((x, index) => (
+            <GateGlyph key={index} kind="dff" x={x} y={gy} w={26} h={glyphH} on={q[index] === 1} />
+          ))}
+        </g>
+      );
+    }
+    case 'arbiter':
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="not" x={bandX + 4} y={gy} w={24} h={glyphH} on={nets.arbiter.refreshEnabled === 0} />
+          <GateGlyph kind="nand" x={bandX + 40} y={gy} w={30} h={glyphH} on={nets.arbiter.grantRefresh === 1} />
+          <GateGlyph kind="and" x={bandX + 82} y={gy} w={28} h={glyphH} on={nets.arbiter.grantCpu === 1} />
+          <GateGlyph kind="or" x={bandX + 118} y={gy} w={28} h={glyphH} on={nets.arbiter.anyReq === 1} />
+        </g>
+      );
+    case 'fsm':
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="dff" x={bandX + 8} y={gy} w={30} h={glyphH} on={nets.arbiter.stateBusy === 1} />
+          <GateGlyph kind="dff" x={bandX + 46} y={gy} w={30} h={glyphH} on={nets.counter.incrementPulse === 1} />
+          <GateGlyph kind="and" x={bandX + 88} y={gy} w={28} h={glyphH} on={nets.decoder.valid === 1} />
+          <GateGlyph kind="or" x={bandX + 124} y={gy} w={28} h={glyphH} on={nets.arbiter.stateBusy === 1} />
+        </g>
+      );
+    case 'select': {
+      const sel = [
+        nets.mux.select.row,
+        nets.mux.select.col,
+        nets.mux.select.ref,
+        nets.mux.select.mode,
+      ];
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="dec" x={bandX + 10} y={gy} w={54} h={glyphH} on={hasOne(sel)} />
+          <GateGlyph kind="not" x={bandX + 80} y={gy} w={24} h={glyphH} on={sel[3] === 1} />
+          <GateGlyph kind="and" x={bandX + 116} y={gy} w={28} h={glyphH} on={sel[0] === 1 || sel[1] === 1} />
+        </g>
+      );
+    }
+    case 'encoder': {
+      const xs = spread(4, bandX + 6, bandW - 12, 26);
+      const on = [
+        nets.encoder.rasN === 1,
+        nets.encoder.casN === 1,
+        nets.encoder.weN === 1,
+        nets.encoder.csN === 1,
+      ];
+      return (
+        <g className="gl-schematic">
+          {xs.map((x, index) => (
+            <GateGlyph key={index} kind="nand" x={x} y={gy} w={26} h={glyphH} on={on[index]} />
+          ))}
+        </g>
+      );
+    }
+    case 'status': {
+      const xs = [bandX + 4, bandX + 40, bandX + 77, bandX + 114];
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="and" x={xs[0]!} y={gy} w={28} h={glyphH} on={status.active === 1} />
+          <GateGlyph kind="and" x={xs[1]!} y={gy} w={28} h={glyphH} on={status.refreshing === 1} />
+          <GateGlyph kind="or" x={xs[2]!} y={gy} w={28} h={glyphH} on={status.busy === 1} />
+          <GateGlyph kind="not" x={xs[3]!} y={gy} w={24} h={glyphH} on={status.ready === 1} />
+        </g>
+      );
+    }
+    case 'pins': {
+      const xs = spread(4, bandX + 6, bandW - 12, 30);
+      const on = [
+        nets.encoder.rasN === 1,
+        nets.encoder.casN === 1,
+        nets.encoder.weN === 1,
+        nets.encoder.csN === 1,
+      ];
+      return (
+        <g className="gl-schematic">
+          {xs.map((x, index) => (
+            <GateGlyph key={index} kind="pin" x={x} y={gy} w={30} h={glyphH} on={on[index]} />
+          ))}
+        </g>
+      );
+    }
+    case 'pinsStatus': {
+      const xs = spread(4, bandX + 6, bandW - 12, 24);
+      const on = [status.busy === 1, status.active === 1, status.refreshing === 1, status.ready === 1];
+      return (
+        <g className="gl-schematic">
+          {xs.map((x, index) => (
+            <GateGlyph key={index} kind="led" x={x} y={gy} w={22} h={glyphH} on={on[index]} />
+          ))}
+        </g>
+      );
+    }
+    case 'pinsAddr': {
+      const on = hasOne(model.portById['mux.A']?.bits);
+      return (
+        <g className="gl-schematic">
+          <GateGlyph kind="pin" x={bandX + 16} y={gy} w={bandW - 32} h={glyphH} on={on} />
+          {Array.from({ length: 6 }, (_, index) => {
+            const x = bandX + 24 + index * ((bandW - 48) / 5);
+            return (
+              <line
+                key={index}
+                x1={x}
+                y1={gy + glyphH + 3}
+                x2={x - 4}
+                y2={gy + glyphH - 3}
+                stroke="var(--gl-ink)"
+                strokeWidth={1.5}
+                strokeLinecap="round"
+              />
+            );
+          })}
+        </g>
+      );
+    }
+    default: {
+      // Memory array: 8 x 4 cell grid with the word-line row and data column lit.
+      const rows = 4;
+      const cols = 8;
+      const gap = 4;
+      const cellW = Math.min(16, (bandW - 8 - gap * (cols - 1)) / cols);
+      const cellH = Math.min(16, (bandH - 16 - gap * (rows - 1)) / rows);
+      const gridW = cols * cellW + (cols - 1) * gap;
+      const gridH = rows * cellH + (rows - 1) * gap;
+      const gx = bandX + Math.round((bandW - gridW) / 2);
+      const gridY = bandY + Math.round((bandH - gridH) / 2);
+      const activeRowBits = nets.decoder.wordLines;
+      const open = nets.decoder.valid === 1;
+      return (
+        <g className="gl-schematic">
+          {Array.from({ length: rows }, (_, r) =>
+            Array.from({ length: cols }, (_, c) => {
+              const rowLine = activeRowBits[r * (cols / 2)];
+              const litRow = open && rowLine === 1;
+              const litCol = litRow && c === Math.min(cols - 1, nets.decoder.inputBits[0] ?? 0);
               return (
-                <g key={sourceIndex}>
-                  <Wire d={`M ${x0 + 6} ${mid - 4} H ${gateX}`} bit={inputBit} />
-                  <Wire d={`M ${x0 + 6} ${mid + 4} H ${gateX}`} bit={selBit} />
-                  <GateBit x={x0 + 18} y={mid - 7.5} bit={inputBit} />
-                  <GateBit x={x0 + 18} y={mid + 14.5} bit={selBit} />
-                  <Gate
-                    kind="AND"
-                    x={gateX}
-                    y={mid - 10}
-                    w={24}
-                    h={20}
-                    on={terms[sourceIndex]!}
-                  />
-                  <Wire
-                    d={`M ${gateX + 24} ${mid} H 266 V ${orInputs[sourceIndex]} H 278`}
-                    bit={terms[sourceIndex]!}
-                  />
-                </g>
+                <rect
+                  key={`${r}-${c}`}
+                  x={gx + c * (cellW + gap)}
+                  y={gridY + r * (cellH + gap)}
+                  width={cellW}
+                  height={cellH}
+                  rx={2.5}
+                  fill={litCol ? 'var(--gl-on)' : litRow ? 'var(--gl-on-soft)' : 'var(--gl-fill)'}
+                  stroke={litRow ? 'var(--gl-on)' : 'var(--gl-ink)'}
+                  strokeWidth={1.5}
+                />
               );
-            })}
-            <Gate kind="OR" x={278} y={orTop} w={34} h={34} on={row.out} />
-            <Wire d={`M 312 ${mid} H 360`} bit={row.out} arrow />
-            <GateBit x={372} y={mid + 3} bit={row.out} />
-            <text x={386} y={mid + 3} className="gate-sig">
-              A[{row.index}]
-            </text>
+            }),
+          )}
+        </g>
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Blocks, ports, wires
+// ---------------------------------------------------------------------------
+
+function portOn(port: CircuitPort): boolean {
+  return hasOne(port.bits);
+}
+
+function wireAria(wire: CircuitWire, model: CircuitModel): string {
+  const from = model.blocks.find((block) => block.id === wire.from.block)?.title ?? wire.from.block;
+  const to = model.blocks.find((block) => block.id === wire.to.block)?.title ?? wire.to.block;
+  const value = wire.bus
+    ? `0x${wire.value.toString(16).toUpperCase()} (${wire.width} bits)`
+    : wire.value === 1
+      ? '1 HIGH'
+      : '0 LOW';
+  return `${wire.label}: ${from} to ${to}, ${value}, ${SIGNAL_GROUP_LABELS[wire.group]} group`;
+}
+
+interface BlockNodeProps {
+  model: CircuitModel;
+  block: CircuitBlock;
+  layout: CircuitLayout;
+  pulse: PulseState | null;
+  pulseMs: number;
+  focused: boolean;
+}
+
+function BlockNode({ model, block, layout, pulse, pulseMs, focused }: BlockNodeProps) {
+  const box = layout.blocks[block.id] ?? { id: block.id, x: 0, y: 0, width: block.width, height: block.height };
+  const ports = model.ports.filter((port) => port.block === block.id);
+  const isFf = FF_BLOCKS.has(block.id);
+  const isDest = pulse?.dests.includes(block.id) === true;
+  const showPulse = pulse !== null;
+  const wide = block.wide !== undefined;
+  return (
+    <g
+      className={`gl-block ${focused ? 'is-focused' : ''} ${wide ? 'is-wide' : ''}`}
+      data-block={block.id}
+    >
+      <title>{`${block.title} — ${block.subtitle}`}</title>
+      <rect
+        className="gl-block-card"
+        x={box.x}
+        y={box.y}
+        width={box.width}
+        height={box.height}
+        rx={14}
+      />
+      <rect
+        className="gl-block-band"
+        x={box.x + 5}
+        y={box.y + CIRCUIT_GEOM.header - 3}
+        width={box.width - 10}
+        height={block.schematicHeight + 2}
+        rx={9}
+      />
+      <line
+        x1={box.x}
+        y1={box.y + CIRCUIT_GEOM.header}
+        x2={box.x + box.width}
+        y2={box.y + CIRCUIT_GEOM.header}
+        className="gl-block-divider"
+      />
+      <g transform={`translate(${box.x} ${box.y})`}>
+        <text className="gl-block-title" x={12} y={22}>
+          {block.title}
+        </text>
+        {wide ? (
+          <text className="gl-wide-badge" x={box.width - 10} y={22} textAnchor="end">
+            {block.expanded ? '▾' : '▸'}
+          </text>
+        ) : null}
+      </g>
+      <BlockSchematic model={model} block={{ ...block, x: box.x, y: box.y }} />
+      {ports.map((port) => {
+        const point = layout.ports[port.id] ?? {
+          x: box.x + (port.side === 'in' ? 0 : box.width),
+          y: box.y + portCenterY(block, port.row),
+        };
+        const on = portOn(port);
+        const labelX = port.side === 'in' ? box.x + 12 : box.x + box.width - 12;
+        return (
+          <g key={port.id} className="gl-port" data-side={port.side}>
+            {port.terminal ? (
+              <>
+                <line
+                  x1={port.side === 'in' ? point.x - 10 : point.x}
+                  y1={point.y}
+                  x2={port.side === 'in' ? point.x : point.x + 10}
+                  y2={point.y}
+                  className={`gl-pad-stub ${on ? 'is-one' : 'is-zero'}`}
+                />
+                <rect
+                  className={`gl-pad ${on ? 'is-one' : 'is-zero'}`}
+                  x={port.side === 'in' ? point.x - 17 : point.x + 3}
+                  y={point.y - 6}
+                  width={14}
+                  height={12}
+                  rx={3}
+                />
+                <circle cx={point.x} cy={point.y} r={2.6} className={`gl-pin ${on ? 'is-one' : 'is-zero'}`} />
+              </>
+            ) : (
+              <circle cx={point.x} cy={point.y} r={3.4} className={`gl-pin ${on ? 'is-one' : 'is-zero'}`} />
+            )}
+            {port.terminal ? (
+              <text
+                className={`gl-port-label ${on ? 'is-one' : ''}`}
+                x={labelX}
+                y={point.y + 5.5}
+                textAnchor={port.side === 'in' ? 'start' : 'end'}
+              >
+                {port.label}
+              </text>
+            ) : null}
           </g>
         );
       })}
+      {showPulse && isFf ? (
+        <rect
+          key={`ff-${pulse.seq}`}
+          className="gl-ff-flash"
+          x={box.x}
+          y={box.y}
+          width={box.width}
+          height={box.height}
+          rx={14}
+        />
+      ) : null}
+      {showPulse && isDest ? (
+        <rect
+          key={`dest-${pulse.seq}`}
+          className="gl-dest-glow"
+          x={box.x}
+          y={box.y}
+          width={box.width}
+          height={box.height}
+          rx={14}
+          style={{ animationDelay: `${Math.round(pulseMs * 0.82)}ms` }}
+        />
+      ) : null}
+    </g>
+  );
+}
 
-      <text x={10} y={outY} className="gate-sig">
-        {`row=${nets.bits.map((b) => b.rowBit).reverse().join('')}  col=${nets.bits
-          .map((b) => b.colBit)
-          .reverse()
-          .join('')}  ref=${nets.bits
-          .map((b) => b.refBit)
-          .reverse()
-          .join('')}  mode=${nets.bits
-          .map((b) => b.modeBit)
-          .reverse()
-          .join('')}  →  A = 0x${formatHex(nets.value, 2)} (${nets.value})`}
+interface PulseState {
+  seq: number;
+  wires: CircuitWire[];
+  dests: BlockId[];
+}
+
+function WireLabel({ wire, at }: { wire: CircuitWire; at: CircuitLayout['wires'][string]['label'] }) {
+  const { x, y, width, height, wireY } = at;
+  return (
+    <g className="gl-wire-label" data-group={wire.group} style={{ '--group': SIGNAL_GROUP_COLORS[wire.group] } as CSSProperties}>
+      <rect x={x} y={y} width={width} height={height} rx={5} />
+      <text x={x + width / 2} y={wireY + 5.6} textAnchor="middle">
+        {wire.label}
       </text>
-    </svg>
+    </g>
+  );
+}
+
+interface WireNodeProps {
+  wire: CircuitWire;
+  route: NonNullable<CircuitLayout['wires'][string]>;
+}
+
+/** Point where a bus slash tick sits: a little way along the first leg. */
+function busSlashPoint(points: Point[]): { x: number; y: number; horizontal: boolean } | null {
+  let travelled = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    const len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+    if (len < 1) continue;
+    const horizontal = Math.abs(b.y - a.y) < 0.01;
+    if (travelled + len >= 46) {
+      const remaining = 14 - travelled;
+      if (remaining < 2 || remaining > len - 4) return null;
+      return {
+        x: horizontal ? a.x + Math.sign(b.x - a.x) * remaining : a.x,
+        y: horizontal ? a.y : a.y + Math.sign(b.y - a.y) * remaining,
+        horizontal,
+      };
+    }
+    travelled += len;
+  }
+  return null;
+}
+
+function WireNode({ wire, route }: WireNodeProps) {
+  const d = useMemo(() => wirePath(route), [route]);
+  const on = wire.value !== 0;
+  const slash = useMemo(
+    () => (wire.width > 1 ? busSlashPoint(route.points) : null),
+    [route.points, wire.width],
+  );
+  return (
+    <g
+      className={`gl-wire ${on ? 'is-one' : 'is-zero'}`}
+      data-wire={wire.id}
+      data-group={wire.group}
+      style={
+        {
+          '--group': SIGNAL_GROUP_COLORS[wire.group],
+          '--jacket': `color-mix(in srgb, ${SIGNAL_GROUP_COLORS[wire.group]} 34%, transparent)`,
+        } as CSSProperties
+      }
+    >
+      <path className="gl-jacket" d={d} />
+      <path className="gl-core" d={d} />
+      {slash ? (
+        <line
+          className="gl-bus-slash"
+          x1={slash.horizontal ? slash.x - 4.5 : slash.x - 5}
+          y1={slash.horizontal ? slash.y + 5.5 : slash.y - 4.5}
+          x2={slash.horizontal ? slash.x + 4.5 : slash.x + 5}
+          y2={slash.horizontal ? slash.y - 5.5 : slash.y + 4.5}
+        />
+      ) : null}
+    </g>
   );
 }
 
 // ---------------------------------------------------------------------------
-// 2. Row decoder
+// Bottom strip: which block drives which
 // ---------------------------------------------------------------------------
 
-function DecoderSvg({ nets }: { nets: RowDecoderNets }) {
-  const { rowBits, rowCount, wordLines, activeWordLine } = nets;
-  const colCount = 2;
-  const perCol = Math.ceil(rowCount / colCount);
-  const top = 72;
-  const rowH = 42;
-  const height = top + perCol * rowH + 18;
-  const regionW = 248;
+function driversLine(model: CircuitModel): string {
+  const active = model.wires.filter((wire) => wire.value !== 0);
+  if (active.length === 0) return 'all wires LOW — no block is driving';
+  const titles = new Map(model.blocks.map((block) => [block.id, block.title]));
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const wire of active) {
+    const text = `${titles.get(wire.from.block) ?? wire.from.block} → ${titles.get(wire.to.block) ?? wire.to.block} (${wire.label})`;
+    if (seen.has(text)) continue;
+    seen.add(text);
+    parts.push(text);
+  }
+  const shown = parts.slice(0, 4);
+  return shown.join(' · ') + (parts.length > shown.length ? ` · +${parts.length - shown.length} more` : '');
+}
+
+// ---------------------------------------------------------------------------
+// Overlay component
+// ---------------------------------------------------------------------------
+
+export interface GateLevelProps {
+  sim: SimulatorController;
+  onClose: () => void;
+}
+
+export function GateLevel({ sim, onClose }: GateLevelProps) {
+  const { state } = sim;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const reduced = usePrefersReducedMotion();
+
+  const [size, setSize] = useState<ViewSize>({ w: 0, h: 0 });
+  const [expanded, setExpanded] = useState({ mux: false, decoder: false });
+  const [animate, setAnimate] = useState(true);
+  const [layout, setLayout] = useState<CircuitLayout | null>(null);
+  const [camera, setCamera] = useState<Camera>({ x: 0, y: 0, scale: 1 });
+  const [fitMode, setFitModeState] = useState(true);
+  const fitModeRef = useRef(true);
+  const [focusedBlock, setFocusedBlock] = useState<BlockId | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [pulse, setPulse] = useState<PulseState | null>(null);
+  const pendingFocusRef = useRef<BlockId | null>(null);
+  const pulseSeqRef = useRef(0);
+  const stepPulseRef = useRef(false);
+  const prevRef = useRef<{ cycle: number; values: Map<string, number> }>({ cycle: state.cycle, values: new Map() });
+  const layoutKeyRef = useRef<string>('');
+
+  const setFitMode = useCallback((value: boolean) => {
+    fitModeRef.current = value;
+    setFitModeState(value);
+  }, []);
+
+  const model = useMemo(
+    () => buildCircuitModel(state, { expandMux: expanded.mux, expandDecoder: expanded.decoder }),
+    [state, expanded.mux, expanded.decoder],
+  );
+  const layoutKey = model.layoutKey;
+
+  // --- Container size --------------------------------------------------------
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      setSize((prev) => {
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        return prev.w === w && prev.h === h ? prev : { w, h };
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // --- Layout (memoized ELK per structural key; never per cycle) -------------
+  useEffect(() => {
+    let cancelled = false;
+    layoutCircuitCached(model).then((next) => {
+      if (cancelled) return;
+      layoutKeyRef.current = next.key;
+      setLayout(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [layoutKey, model]);
+
+  // --- Camera: fit / pending focus when layout or viewport changes -----------
+  useEffect(() => {
+    if (!layout || size.w === 0 || size.h === 0) return;
+    if (layout.key !== layoutKey) return;
+    const pending = pendingFocusRef.current;
+    if (pending) {
+      const box = layout.blocks[pending];
+      if (box) {
+        pendingFocusRef.current = null;
+        fitModeRef.current = false;
+        setFitModeState(false);
+        setFocusedBlock(pending);
+        setCamera(blockCamera(box, size));
+        return;
+      }
+    }
+    if (fitModeRef.current) setCamera(fitCamera(layout, size));
+  }, [layout, layoutKey, size]);
+
+  // --- Scroll lock, initial focus, focus restore -----------------------------
+  useEffect(() => {
+    const previousOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    rootRef.current?.focus({ preventScroll: true });
+    return () => {
+      document.documentElement.style.overflow = previousOverflow;
+    };
+  }, []);
+
+  // --- Pulse timing ----------------------------------------------------------
+  const pulseMs = Math.min(700, Math.max(120, Math.round((1000 / Math.max(sim.speed, 0.5)) * 0.8)));
+
+  const stepWithPulse = useCallback(() => {
+    stepPulseRef.current = true;
+    sim.stepOnce();
+  }, [sim]);
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    const values = new Map(model.wires.map((wire) => [wire.id, wire.value] as const));
+    if (model.cycle === prev.cycle) {
+      prevRef.current = { cycle: prev.cycle, values };
+      return;
+    }
+    const cycleAdvanced = model.cycle > prev.cycle;
+    const animateNow = animate && !reduced && cycleAdvanced && sim.speed <= PULSE_MAX_CPS;
+    const changed: CircuitWire[] = [];
+    if (animateNow && prev.values.size > 0) {
+      for (const wire of model.wires) {
+        const before = prev.values.get(wire.id);
+        if (before !== undefined && before !== wire.value) changed.push(wire);
+      }
+    }
+    prevRef.current = { cycle: model.cycle, values };
+    if (!animateNow) {
+      stepPulseRef.current = false;
+      setPulse(null);
+      return;
+    }
+    // A manual Step always plays one pulse: it shows the wires that changed on
+    // this edge, or — when the idle edge changed nothing — samples every HIGH
+    // wire (or all wires when everything is LOW).
+    let moving = changed;
+    if (moving.length === 0 && stepPulseRef.current) {
+      moving = model.wires.filter((wire) => wire.value !== 0);
+      if (moving.length === 0) moving = model.wires;
+    }
+    stepPulseRef.current = false;
+    const seq = pulseSeqRef.current + 1;
+    pulseSeqRef.current = seq;
+    setPulse({ seq, wires: moving, dests: [...new Set(moving.map((wire) => wire.to.block))] });
+    const timer = window.setTimeout(
+      () => setPulse((current) => (current && current.seq === seq ? null : current)),
+      pulseMs + 340,
+    );
+    return () => window.clearTimeout(timer);
+  }, [model, animate, reduced, sim.speed, pulseMs]);
+
+  // --- Wheel zoom (non-passive listener so the page does not scroll) ---------
+  const minScale = useMemo(() => {
+    if (!layout || size.w === 0 || size.h === 0) return 0.4;
+    return fitCamera(layout, size).scale * 0.6;
+  }, [layout, size]);
+
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const factor = Math.exp(-event.deltaY * 0.0016);
+      fitModeRef.current = false;
+      setFitModeState(false);
+      setFocusedBlock(null);
+      setCamera((cam) => zoomAround(cam, px, py, factor, minScale));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [minScale]);
+
+  const zoomBy = useCallback(
+    (factor: number) => {
+      if (!size.w) return;
+      const area = availableArea(size);
+      fitModeRef.current = false;
+      setFitModeState(false);
+      setFocusedBlock(null);
+      setCamera((cam) => zoomAround(cam, area.x + area.w / 2, area.y + area.h / 2, factor, minScale));
+    },
+    [minScale, size],
+  );
+
+  const backToFull = useCallback(() => {
+    pendingFocusRef.current = null;
+    setExpanded({ mux: false, decoder: false });
+    setFocusedBlock(null);
+    setFitMode(true);
+    if (layout) setCamera(fitCamera(layout, size));
+  }, [layout, setFitMode, size]);
+
+  const activateBlock = useCallback(
+    (blockId: BlockId) => {
+      if (!layout) return;
+      if (WIDE_BLOCK_IDS.includes(blockId)) {
+        const next = blockId === 'mux' ? { ...expanded, mux: !expanded.mux } : { ...expanded, decoder: !expanded.decoder };
+        pendingFocusRef.current = blockId;
+        setExpanded(next);
+        return;
+      }
+      const box = layout.blocks[blockId];
+      if (!box) return;
+      fitModeRef.current = false;
+      setFitModeState(false);
+      setFocusedBlock(blockId);
+      setCamera(blockCamera(box, size));
+    },
+    [expanded, layout, size],
+  );
+
+  // --- Keyboard: Esc zooms out first (or closes at full circuit), +/- zoom ---
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!fitModeRef.current || expanded.mux || expanded.decoder) backToFull();
+        else onClose();
+        return;
+      }
+      if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        zoomBy(1.25);
+      } else if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        zoomBy(0.8);
+      } else if (event.key === '0' || event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        backToFull();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [backToFull, expanded.decoder, expanded.mux, onClose, zoomBy]);
+
+  // --- Pointer pan -----------------------------------------------------------
+  const dragRef = useRef<{ px: number; py: number; cam: Camera; pointerId: number } | null>(null);
+
+  const onPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (event.button !== 0) return;
+    dragRef.current = { px: event.clientX, py: event.clientY, cam: camera, pointerId: event.pointerId };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+    setDragging(true);
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.px;
+    const dy = event.clientY - drag.py;
+    if (dx === 0 && dy === 0) return;
+    fitModeRef.current = false;
+    setFitModeState(false);
+    setFocusedBlock(null);
+    setCamera({
+      scale: drag.cam.scale,
+      x: drag.cam.x - dx / drag.cam.scale,
+      y: drag.cam.y - dy / drag.cam.scale,
+    });
+  };
+
+  const endDrag = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setDragging(false);
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const onMiniClick = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (!layout || size.w === 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const scale = Math.min(rect.width / layout.width, rect.height / layout.height);
+    const offX = (rect.width - layout.width * scale) / 2;
+    const offY = (rect.height - layout.height * scale) / 2;
+    const wx = (event.clientX - rect.left - offX) / scale;
+    const wy = (event.clientY - rect.top - offY) / scale;
+    const area = availableArea(size);
+    fitModeRef.current = false;
+    setFitModeState(false);
+    setFocusedBlock(null);
+    setCamera((cam) => ({
+      scale: cam.scale,
+      x: wx - (area.x + area.w / 2) / cam.scale,
+      y: wy - (area.y + area.h / 2) / cam.scale,
+    }));
+  };
+
+  // --- Derived view data -----------------------------------------------------
+  const explanation = useMemo(() => describeCycle(state), [state]);
+  const drivers = useMemo(() => driversLine(model), [model]);
+  const sliderValue = speedToSlider(sim.speed);
+  const viewW = camera.scale > 0 ? size.w / camera.scale : 1;
+  const viewH = camera.scale > 0 ? size.h / camera.scale : 1;
+  const zoomed = !fitMode || expanded.mux || expanded.decoder;
+  const pulseVisible = pulse !== null && layout !== null && layout.key === layoutKey;
+  const fsmTone = state.signals.busy ? 'var(--warn)' : 'var(--ok)';
 
   return (
-    <svg
-      viewBox={`0 0 500 ${height}`}
-      className="gate-svg"
-      role="svg"
-      aria-label={`Row decoder schematic with ${rowBits} bit lines, ${rowBits} NOT gates and ${rowCount} AND word-line gates. Active word line ${activeWordLine ?? 'none'}.`}
+    <div
+      className={`gl-overlay ${dragging ? 'is-dragging' : ''}`}
+      ref={rootRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Gate Level — single connected SDRAM controller circuit"
+      tabIndex={-1}
+      style={{ '--pulse-ms': `${pulseMs}ms` } as CSSProperties}
     >
-      <SvgDefs />
-      {/* Bit lines and their NOT gates (complements) */}
-      {nets.inputBits.map((bit, index) => {
-        const x = 10 + index * 122;
-        const comp = nets.complements[index]!;
-        return (
-          <g key={index}>
-            <text x={x} y={15} className="gate-column">
-              row bit {index}
-            </text>
-            <text x={x} y={34} className="gate-sig">
-              r{index}=
-              <tspan style={{ fill: bitFill(bit) }} fontWeight={800}>
-                {bit}
-              </tspan>
-            </text>
-            <Wire d={`M ${x + 28} 31 H ${x + 44}`} bit={bit} />
-            <Gate kind="NOT" x={x + 44} y={24} w={20} h={14} on={comp} label={false} />
-            <Wire d={`M ${x + 64} 31 H ${x + 104}`} bit={comp} />
-            <text x={x + 68} y={45} className="gate-sig">
-              r{index}&apos;=
-              <tspan style={{ fill: bitFill(comp) }} fontWeight={800}>
-                {comp}
-              </tspan>
-            </text>
-          </g>
-        );
-      })}
+      <div className="gl-stage" ref={stageRef}>
+        {layout && size.w > 0 ? (
+          <svg
+            ref={svgRef}
+            className="gl-svg"
+            width={size.w}
+            height={size.h}
+            viewBox={`${camera.x} ${camera.y} ${viewW} ${viewH}`}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            role="img"
+            aria-label="Connected gate-level schematic of the SDRAM controller"
+          >
+            <g className="gl-blocks">
+              {model.blocks.map((block) => {
+                const node = (
+                  <g
+                    key={block.id}
+                    className="gl-block-hit"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={() => activateBlock(block.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        activateBlock(block.id);
+                      }
+                    }}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={
+                      WIDE_BLOCK_IDS.includes(block.id)
+                        ? `${block.title}: ${block.expanded ? 'collapse' : 'expand'} bits in place and focus`
+                        : `Zoom to ${block.title}`
+                    }
+                  >
+                    <BlockNode
+                      model={model}
+                      block={block}
+                      layout={layout}
+                      pulse={pulseVisible ? pulse : null}
+                      pulseMs={pulseMs}
+                      focused={focusedBlock === block.id}
+                    />
+                  </g>
+                );
+                return node;
+              })}
+            </g>
 
-      {Array.from({ length: colCount }, (_, col) => {
-        const regionX = col * regionW;
-        return Array.from({ length: perCol }, (_, row) => {
-          const line = col * perCol + row;
-          if (line >= rowCount) return null;
-          const mid = top + row * rowH + 18;
-          const gateX = regionX + 150;
-          const out = wordLines[line]!;
-          const active = line === activeWordLine;
-          return (
-            <g key={line}>
-              {active && (
-                <rect
-                  x={regionX + 2}
-                  y={mid - 18}
-                  width={regionW - 8}
-                  height={38}
-                  rx={6}
-                  fill="var(--accent-soft)"
-                  stroke="var(--accent)"
-                  strokeWidth={1}
-                />
-              )}
-              <text x={regionX + 8} y={mid - 5} className="gate-index">
-                {String(line).padStart(2, '0')}
-              </text>
-              {[0, 1, 2, 3].slice(0, rowBits).map((k) => {
-                const literal = ((line >> k) & 1) === 1;
-                const bit = literal ? nets.inputBits[k]! : nets.complements[k]!;
-                const inY = mid + (k - (rowBits - 1) / 2) * 8;
+            <g className="gl-wires">
+              {model.wires.map((wire) => {
+                const route = layout.wires[wire.id];
+                if (!route) return null;
                 return (
-                  <g key={k}>
-                    <Wire d={`M ${gateX - 14} ${inY} H ${gateX}`} bit={bit} />
-                    <GateBit x={gateX - 20} y={inY + 2.6} bit={bit} />
+                  <g key={wire.id}>
+                    <title>{wireAria(wire, model)}</title>
+                    <WireNode wire={wire} route={route} />
                   </g>
                 );
               })}
-              <Gate kind="AND" x={gateX} y={mid - 17} w={30} h={34} on={out} label={false} />
-              <Wire
-                d={`M ${gateX + 30} ${mid} H ${regionX + 224}`}
-                bit={out}
-                arrow={out === 1}
-              />
-              <text
-                x={regionX + 190}
-                y={mid - 4}
-                className="gate-sig"
-                style={{ fill: out ? 'var(--accent)' : undefined }}
-              >
-                WL{line}
-              </text>
-              <GateBit x={regionX + 214} y={mid + 3} bit={out} />
             </g>
-          );
-        });
-      })}
-    </svg>
-  );
-}
 
-// ---------------------------------------------------------------------------
-// 3. Refresh counter (ripple carry incrementer + D flip-flops)
-// ---------------------------------------------------------------------------
+            <g className="gl-labels">
+              {model.wires.map((wire) => {
+                const route = layout.wires[wire.id];
+                if (!route) return null;
+                return <WireLabel key={wire.id} wire={wire} at={route.label} />;
+              })}
+            </g>
 
-function RefreshCounterSvg({ nets }: { nets: RefreshCounterNets }) {
-  const stageH = 86;
-  const top = 12;
-  const height = top + nets.bits.length * stageH + 8;
-  const railX = 492;
-
-  return (
-    <svg
-      viewBox={`0 0 500 ${height}`}
-      className="gate-svg"
-      role="img"
-      aria-label={`Refresh counter schematic with ${nets.bitCount} D flip-flops, NOT, XOR and AND gates. Current value ${nets.qValue}, next value ${nets.dValue}, increment pulse ${nets.incrementPulse}.`}
-    >
-      <SvgDefs />
-      {nets.bits.map((stage) => {
-        const i = stage.index;
-        const y0 = top + i * stageH;
-        const mid = y0 + 42;
-        const last = i === nets.bits.length - 1;
-        const laneY = mid + 34;
-        const xorY = mid - 9;
-        const andY = mid + 22;
-        const feedbackY = y0 + 4;
-        return (
-          <g key={i}>
-            <rect
-              x={2}
-              y={y0 + 2}
-              width={496}
-              height={stageH - 4}
-              rx={8}
-              fill={stage.q ? 'var(--accent-soft)' : 'var(--panel)'}
-              opacity={stage.q ? 0.55 : 0.35}
-            />
-            <DFlipFlop
-              x={28}
-              y={y0 + 20}
-              w={60}
-              h={44}
-              index={i}
-              d={stage.d}
-              q={stage.q}
-              capture={nets.incrementPulse}
-            />
-            {/* clock stub */}
-            <Wire d={`M 10 ${mid + 13} H 28`} bit={nets.incrementPulse} />
-            <text x={10} y={mid + 25} className="gate-sig">
-              CLK↑
-            </text>
-
-            {/* Q fan-out: NOT input for bit 0, XOR inputs for the other bits */}
-            <Wire d={`M 88 ${mid} H 106`} bit={stage.q} />
-            <GateBit x={96} y={mid - 4} bit={stage.q} />
-            <text x={116} y={mid - 16} className="gate-sig">
-              Q{i}
-            </text>
-            {i === 0 ? (
-              <>
-                <Wire d={`M 106 ${xorY} V ${mid + 17}`} bit={stage.q} />
-                <Wire d={`M 106 ${xorY} H 142`} bit={stage.q} />
-                <Wire d={`M 106 ${mid + 17} H 142`} bit={stage.q} />
-              </>
-            ) : (
-              <>
-                <Wire d={`M 106 ${mid - 13} V ${mid + 17}`} bit={stage.q} />
-                <Wire d={`M 106 ${mid - 13} H 142`} bit={stage.q} />
-                <Wire d={`M 106 ${mid + 17} H 142`} bit={stage.q} />
-              </>
-            )}
-
-            {/* D logic: bit 0 = NOT(Q0), higher bits = Q_i XOR carry */}
-            {i === 0 ? (
-              <g>
-                <Gate kind="NOT" x={142} y={xorY - 8} w={20} h={16} on={stage.d} />
-                <Wire d={`M 162 ${xorY} H 176 V ${feedbackY} H 10 V ${mid} H 28`} bit={stage.d} />
-              </g>
-            ) : (
-              <g>
-                <Gate kind="XOR" x={142} y={xorY - 9} w={28} h={18} on={stage.d} />
-                <Wire d={`M 170 ${xorY} H 178 V ${feedbackY} H 10 V ${mid} H 28`} bit={stage.d} />
-              </g>
-            )}
-            <text x={64} y={feedbackY - 1} className="gate-sig">
-              D{i}=
-              <tspan style={{ fill: bitFill(stage.d) }} fontWeight={800}>
-                {stage.d}
-              </tspan>
-            </text>
-
-            {/* carryOut = Q_i AND carryIn */}
-            <Gate kind="AND" x={142} y={andY - 9} w={28} h={18} on={stage.carryOut} />
-            <Wire
-              d={`M 170 ${andY} H ${railX}${last ? '' : ` V ${laneY + stageH}`}`}
-              bit={stage.carryOut}
-            />
-            <text x={214} y={andY - 4} className="gate-sig">
-              {`c${i + 1} = Q${i}·c${i} = `}
-              <tspan style={{ fill: bitFill(stage.carryOut) }} fontWeight={800}>
-                {stage.carryOut}
-              </tspan>
-            </text>
-
-            {/* carryIn into XOR (bits > 0) and AND (all bits); c0 is tied high */}
-            {i === 0 ? (
-              <g>
-                <Wire d={`M 100 ${laneY} H 126 V ${mid + 27} H 142`} bit={stage.carryIn} />
-                <text x={94} y={laneY + 3} textAnchor="end" className="gate-sig">
-                  count enable c0=
-                  <tspan style={{ fill: bitFill(stage.carryIn) }} fontWeight={800}>
-                    {stage.carryIn}
-                  </tspan>
-                </text>
-              </g>
-            ) : (
-              <g>
-                <Wire
-                  d={`M ${railX} ${y0 - stageH + 42 + 22} V ${laneY} H 126 V ${mid - 5} H 142`}
-                  bit={stage.carryIn}
-                />
-                <Wire d={`M 126 ${mid + 27} H 142`} bit={stage.carryIn} />
-                <text x={300} y={y0 - stageH + 42 + 18} className="gate-sig">
-                  carry c{i} ={' '}
-                  <tspan style={{ fill: bitFill(stage.carryIn) }} fontWeight={800}>
-                    {stage.carryIn}
-                  </tspan>
-                </text>
-                <GateBit x={134} y={mid - 2.5} bit={stage.carryIn} />
-              </g>
-            )}
-            <GateBit x={134} y={mid + 24.5} bit={stage.carryIn} />
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 4. Arbiter
-// ---------------------------------------------------------------------------
-
-function Sig({
-  x,
-  y,
-  name,
-  bit,
-  anchor = 'end',
-}: {
-  x: number;
-  y: number;
-  name: string;
-  bit: Bit;
-  anchor?: 'start' | 'middle' | 'end';
-}) {
-  return (
-    <text x={x} y={y} textAnchor={anchor} className="gate-sig">
-      {name}=
-      <tspan style={{ fill: bitFill(bit) }} fontWeight={800}>
-        {bit}
-      </tspan>
-    </text>
-  );
-}
-
-function ArbiterSvg({ nets }: { nets: ArbiterNets }) {
-  const gx = 118;
-  const outGap = 66;
-  return (
-    <svg
-      viewBox="0 0 500 360"
-      className="gate-svg"
-      role="img"
-      aria-label={`Arbiter gate schematic. Refresh pending ${nets.refreshPending}, enabled ${nets.refreshEnabled}, refresh request ${nets.refreshReq}, CPU request ${nets.cpuReq}, idle ${nets.idle}, grant refresh ${nets.grantRefresh}, grant CPU ${nets.grantCpu}, ready ${nets.ready}, busy ${nets.busy}.`}
-    >
-      <SvgDefs />
-
-      {/* Row 1: refresh request = NOT(NAND(pending, enabled)) */}
-      <Sig x={gx - 4} y={26} name="refresh_pending" bit={nets.refreshPending} />
-      <Sig x={gx - 4} y={38} name="refresh_enabled" bit={nets.refreshEnabled} />
-      <Wire d={`M ${gx} 23 H ${gx + 6}`} bit={nets.refreshPending} />
-      <Wire d={`M ${gx} 35 H ${gx + 6}`} bit={nets.refreshEnabled} />
-      <Gate kind="NAND" x={gx + 6} y={16} w={32} h={24} on={nets.refreshReqN} />
-      <Wire d={`M ${gx + 38} 28 H ${gx + 62}`} bit={nets.refreshReqN} />
-      <Sig x={gx + 36} y={46} name="ref_req_n" bit={nets.refreshReqN} anchor="start" />
-      <Gate kind="NOT" x={gx + 66} y={20} w={21} h={16} on={nets.refreshReq} />
-      <Wire d={`M ${gx + 87} 28 H ${gx + 118}`} bit={nets.refreshReq} arrow />
-      <Sig x={gx + 93} y={46} name="ref_req" bit={nets.refreshReq} anchor="start" />
-
-      {/* Row 2: cpu_ok = AND(cpu_req, ref_req_n); idle = NOT(state_busy) */}
-      <Sig x={gx - 4} y={78} name="cpu_req" bit={nets.cpuReq} />
-      <Sig x={gx - 4} y={90} name="ref_req_n" bit={nets.refreshReqN} />
-      <Wire d={`M ${gx} 75 H ${gx + 6}`} bit={nets.cpuReq} />
-      <Wire d={`M ${gx} 87 H ${gx + 6}`} bit={nets.refreshReqN} />
-      <Gate kind="AND" x={gx + 6} y={68} w={32} h={24} on={nets.cpuAllowed} />
-      <Wire d={`M ${gx + 38} 80 H ${gx + 62}`} bit={nets.cpuAllowed} />
-      <Sig x={gx + 44} y={98} name="cpu_ok" bit={nets.cpuAllowed} anchor="start" />
-
-      <Sig x={326} y={80} name="state_busy" bit={nets.stateBusy} />
-      <Wire d={`M 330 77 H 342`} bit={nets.stateBusy} />
-      <Gate kind="NOT" x={342} y={72} w={21} h={16} on={nets.idle} />
-      <Wire d={`M 363 80 H 392`} bit={nets.idle} arrow />
-      <Sig x={370} y={98} name="idle" bit={nets.idle} anchor="start" />
-
-      {/* Row 3: grants */}
-      <Sig x={gx - 4} y={146} name="idle" bit={nets.idle} />
-      <Sig x={gx - 4} y={158} name="ref_req" bit={nets.refreshReq} />
-      <Wire d={`M ${gx} 143 H ${gx + 6}`} bit={nets.idle} />
-      <Wire d={`M ${gx} 155 H ${gx + 6}`} bit={nets.refreshReq} />
-      <Gate kind="AND" x={gx + 6} y={136} w={32} h={24} on={nets.grantRefresh} />
-      <Wire d={`M ${gx + 38} 148 H ${gx + outGap + 8}`} bit={nets.grantRefresh} arrow />
-      <Sig x={gx + 44} y={166} name="grant_refresh" bit={nets.grantRefresh} anchor="start" />
-
-      <Sig x={326} y={146} name="idle" bit={nets.idle} />
-      <Sig x={326} y={158} name="cpu_ok" bit={nets.cpuAllowed} />
-      <Wire d={`M 330 143 H 342`} bit={nets.idle} />
-      <Wire d={`M 330 155 H 342`} bit={nets.cpuAllowed} />
-      <Gate kind="AND" x={342} y={136} w={32} h={24} on={nets.grantCpu} />
-      <Wire d={`M 374 148 H 440`} bit={nets.grantCpu} arrow />
-      <Sig x={380} y={166} name="grant_cpu" bit={nets.grantCpu} anchor="start" />
-
-      {/* Row 4: any_req = OR(ref_req, cpu_req); none_req = NOR(ref_req, cpu_req) */}
-      <Sig x={gx - 4} y={216} name="ref_req" bit={nets.refreshReq} />
-      <Sig x={gx - 4} y={228} name="cpu_req" bit={nets.cpuReq} />
-      <Wire d={`M ${gx} 213 H ${gx + 6}`} bit={nets.refreshReq} />
-      <Wire d={`M ${gx} 225 H ${gx + 6}`} bit={nets.cpuReq} />
-      <Gate kind="OR" x={gx + 6} y={206} w={32} h={24} on={nets.anyReq} />
-      <Wire d={`M ${gx + 38} 218 H ${gx + outGap + 16}`} bit={nets.anyReq} arrow />
-      <Sig x={gx + 44} y={236} name="any_req" bit={nets.anyReq} anchor="start" />
-
-      <Sig x={326} y={216} name="ref_req" bit={nets.refreshReq} />
-      <Sig x={326} y={228} name="cpu_req" bit={nets.cpuReq} />
-      <Wire d={`M 330 213 H 342`} bit={nets.refreshReq} />
-      <Wire d={`M 330 225 H 342`} bit={nets.cpuReq} />
-      <Gate kind="NOR" x={342} y={206} w={32} h={24} on={nets.noneReq} />
-      <Wire d={`M 374 218 H 444`} bit={nets.noneReq} arrow />
-      <Sig x={380} y={236} name="none_req" bit={nets.noneReq} anchor="start" />
-
-      {/* Row 5: ready = AND(idle, none_req); busy = OR(state_busy, any_req) */}
-      <Sig x={gx - 4} y={286} name="idle" bit={nets.idle} />
-      <Sig x={gx - 4} y={298} name="none_req" bit={nets.noneReq} />
-      <Wire d={`M ${gx} 283 H ${gx + 6}`} bit={nets.idle} />
-      <Wire d={`M ${gx} 295 H ${gx + 6}`} bit={nets.noneReq} />
-      <Gate kind="AND" x={gx + 6} y={276} w={32} h={24} on={nets.ready} />
-      <Wire d={`M ${gx + 38} 288 H ${gx + outGap + 6}`} bit={nets.ready} arrow />
-      <Sig x={gx + 44} y={306} name="READY" bit={nets.ready} anchor="start" />
-
-      <Sig x={326} y={286} name="state_busy" bit={nets.stateBusy} />
-      <Sig x={326} y={298} name="any_req" bit={nets.anyReq} />
-      <Wire d={`M 330 283 H 342`} bit={nets.stateBusy} />
-      <Wire d={`M 330 295 H 342`} bit={nets.anyReq} />
-      <Gate kind="OR" x={342} y={276} w={32} h={24} on={nets.busy} />
-      <Wire d={`M 374 288 H 440`} bit={nets.busy} arrow />
-      <Sig x={380} y={306} name="BUSY" bit={nets.busy} anchor="start" />
-
-      {/* Live controller status outputs (mirror state.signals) */}
-      <line x1={10} y1={326} x2={490} y2={326} className="gate-divider" />
-      <text x={10} y={346} className="gate-column">
-        live status outputs
-      </text>
-      <Sig x={172} y={346} name="refreshing" bit={nets.refreshing} />
-      <Sig x={232} y={346} name="active" bit={nets.active} />
-      <Sig x={300} y={346} name="req" bit={nets.req} />
-      <Sig x={356} y={346} name="ack" bit={nets.ack} />
-    </svg>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 5. Command encoder
-// ---------------------------------------------------------------------------
-
-const ALL_STATES: FsmState[] = [
-  'IDLE',
-  'MODE_SET',
-  'ACTIVE',
-  'ROW_WAIT',
-  'COL_CMD',
-  'CAS_WAIT',
-  'DATA',
-  'PRECHARGE',
-  'PRE_WAIT',
-  'AUTO_REFRESH',
-  'REF_WAIT',
-];
-
-function EncoderSvg({ nets }: { nets: CommandEncoderNets }) {
-  const flag = (name: FsmState): Bit => nets.flags.find((item) => item.state === name)?.on ?? 0;
-  const gx = 128;
-  return (
-    <svg
-      viewBox="0 0 500 366"
-      className="gate-svg"
-      role="img"
-      aria-label={`Command encoder gate schematic. Decoded pins CS_n ${nets.csN}, RAS_n ${nets.rasN}, CAS_n ${nets.casN}, WE_n ${nets.weN}.`}
-    >
-      <SvgDefs />
-
-      {/* readCmd / writeCmd = AND(COL_CMD, op) */}
-      <text x={10} y={13} className="gate-column">
-        column command decode
-      </text>
-      <Sig x={gx - 4} y={32} name="COL_CMD" bit={flag('COL_CMD')} />
-      <Sig x={gx - 4} y={44} name="op_read" bit={nets.opRead} />
-      <Wire d={`M ${gx} 29 H ${gx + 6}`} bit={flag('COL_CMD')} />
-      <Wire d={`M ${gx} 41 H ${gx + 6}`} bit={nets.opRead} />
-      <Gate kind="AND" x={gx + 6} y={22} w={32} h={24} on={nets.readCmd} />
-      <Wire d={`M ${gx + 38} 34 H ${gx + 58}`} bit={nets.readCmd} />
-      <Sig x={gx + 42} y={52} name="read_cmd" bit={nets.readCmd} anchor="start" />
-
-      <Sig x={328} y={32} name="COL_CMD" bit={flag('COL_CMD')} />
-      <Sig x={328} y={44} name="op_write" bit={nets.opWrite} />
-      <Wire d={`M 332 29 H 344`} bit={flag('COL_CMD')} />
-      <Wire d={`M 332 41 H 344`} bit={nets.opWrite} />
-      <Gate kind="AND" x={344} y={22} w={32} h={24} on={nets.writeCmd} />
-      <Wire d={`M 376 34 H 398`} bit={nets.writeCmd} />
-      <Sig x={380} y={52} name="write_cmd" bit={nets.writeCmd} anchor="start" />
-
-      {/* RAS_n equation */}
-      <line x1={10} y1={64} x2={490} y2={64} className="gate-divider" />
-      <Sig x={gx - 4} y={88} name="ACTIVE" bit={flag('ACTIVE')} />
-      <Sig x={gx - 4} y={100} name="PRECHARGE" bit={flag('PRECHARGE')} />
-      <Sig x={gx - 4} y={112} name="AUTO_REFRESH" bit={flag('AUTO_REFRESH')} />
-      <Sig x={gx - 4} y={124} name="MODE_SET" bit={flag('MODE_SET')} />
-      <Wire d={`M ${gx} 85 H ${gx + 6}`} bit={flag('ACTIVE')} />
-      <Wire d={`M ${gx} 97 H ${gx + 6}`} bit={flag('PRECHARGE')} />
-      <Wire d={`M ${gx} 109 H ${gx + 6}`} bit={flag('AUTO_REFRESH')} />
-      <Wire d={`M ${gx} 121 H ${gx + 6}`} bit={flag('MODE_SET')} />
-      <Gate kind="OR" x={gx + 6} y={78} w={34} h={46} on={nets.rasLow} />
-      <Wire d={`M ${gx + 40} 101 H ${gx + 72}`} bit={nets.rasLow} />
-      <Sig x={gx + 48} y={121} name="ras_low" bit={nets.rasLow} anchor="start" />
-      <Gate kind="NOT" x={gx + 72} y={93} w={22} h={16} on={nets.rasN} />
-      <Wire d={`M ${gx + 94} 101 H ${gx + 136}`} bit={nets.rasN} arrow />
-      <Sig x={gx + 100} y={121} name="RAS_n" bit={nets.rasN} anchor="start" />
-
-      {/* CAS_n equation */}
-      <line x1={10} y1={134} x2={490} y2={134} className="gate-divider" />
-      <Sig x={gx - 4} y={157} name="read_cmd" bit={nets.readCmd} />
-      <Sig x={gx - 4} y={169} name="write_cmd" bit={nets.writeCmd} />
-      <Sig x={gx - 4} y={181} name="AUTO_REFRESH" bit={flag('AUTO_REFRESH')} />
-      <Sig x={gx - 4} y={193} name="MODE_SET" bit={flag('MODE_SET')} />
-      <Wire d={`M ${gx} 154 H ${gx + 6}`} bit={nets.readCmd} />
-      <Wire d={`M ${gx} 166 H ${gx + 6}`} bit={nets.writeCmd} />
-      <Wire d={`M ${gx} 178 H ${gx + 6}`} bit={flag('AUTO_REFRESH')} />
-      <Wire d={`M ${gx} 190 H ${gx + 6}`} bit={flag('MODE_SET')} />
-      <Gate kind="OR" x={gx + 6} y={147} w={34} h={46} on={nets.casLow} />
-      <Wire d={`M ${gx + 40} 170 H ${gx + 72}`} bit={nets.casLow} />
-      <Sig x={gx + 48} y={190} name="cas_low" bit={nets.casLow} anchor="start" />
-      <Gate kind="NOT" x={gx + 72} y={162} w={22} h={16} on={nets.casN} />
-      <Wire d={`M ${gx + 94} 170 H ${gx + 136}`} bit={nets.casN} arrow />
-      <Sig x={gx + 100} y={190} name="CAS_n" bit={nets.casN} anchor="start" />
-
-      {/* WE_n equation */}
-      <line x1={10} y1={203} x2={490} y2={203} className="gate-divider" />
-      <Sig x={gx - 4} y={219} name="write_cmd" bit={nets.writeCmd} />
-      <Sig x={gx - 4} y={231} name="PRECHARGE" bit={flag('PRECHARGE')} />
-      <Sig x={gx - 4} y={243} name="MODE_SET" bit={flag('MODE_SET')} />
-      <Wire d={`M ${gx} 216 H ${gx + 6}`} bit={nets.writeCmd} />
-      <Wire d={`M ${gx} 228 H ${gx + 6}`} bit={flag('PRECHARGE')} />
-      <Wire d={`M ${gx} 240 H ${gx + 6}`} bit={flag('MODE_SET')} />
-      <Gate kind="OR" x={gx + 6} y={211} w={34} h={38} on={nets.weLow} />
-      <Wire d={`M ${gx + 40} 230 H ${gx + 72}`} bit={nets.weLow} />
-      <Sig x={gx + 48} y={248} name="we_low" bit={nets.weLow} anchor="start" />
-      <Gate kind="NOT" x={gx + 72} y={222} w={22} h={16} on={nets.weN} />
-      <Wire d={`M ${gx + 94} 230 H ${gx + 136}`} bit={nets.weN} arrow />
-      <Sig x={gx + 100} y={248} name="WE_n" bit={nets.weN} anchor="start" />
-
-      {/* CS_n tied low */}
-      <line x1={10} y1={260} x2={490} y2={260} className="gate-divider" />
-      <Sig x={gx - 4} y={284} name="tie low" bit={0} />
-      <Wire d={`M ${gx} 281 H ${gx + 62}`} bit={0} arrow />
-      <Sig x={gx + 72} y={284} name="CS_n" bit={nets.csN} anchor="start" />
-      <text x={gx + 142} y={284} className="gate-note">
-        tied low for every command (incl. NOP = L H H H)
-      </text>
-
-      {/* Pin summary */}
-      <line x1={10} y1={316} x2={490} y2={316} className="gate-divider" />
-      <Sig x={18} y={340} name="CS_n" bit={nets.csN} anchor="start" />
-      <Sig x={112} y={340} name="RAS_n" bit={nets.rasN} anchor="start" />
-      <Sig x={212} y={340} name="CAS_n" bit={nets.casN} anchor="start" />
-      <Sig x={312} y={340} name="WE_n" bit={nets.weN} anchor="start" />
-      <text x={18} y={358} className="gate-note">
-        pins sampled on the rising clock edge · L = 0 drives the command
-      </text>
-    </svg>
-  );
-}
-
-export function GateLevel({ state }: { state: SimState }) {
-  const nets = deriveGateNets(state);
-  const derived = deriveConfig(state.config);
-  const sig = state.signals;
-  const levelText = (bit: Bit) => (bit ? 'H' : 'L');
-  const pinsText = `${levelText(nets.encoder.csN)} ${levelText(nets.encoder.rasN)} ${levelText(
-    nets.encoder.casN,
-  )} ${levelText(nets.encoder.weN)}`;
-
-  return (
-    <div className="drawer-pane gate-pane space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Pill tone="var(--accent)">live netlist</Pill>
-        <span className="chip">
-          cycle <span className="font-mono text-ink">#{state.cycle}</span>
-        </span>
-        <span className="chip">
-          state <span className="font-mono text-ink">{state.fsm.state}</span>
-        </span>
-        <span className="chip">
-          A bus <span className="font-mono text-ink">0x{formatHex(nets.mux.value, derived.addressHexDigits)}</span>
-        </span>
-      </div>
-      <p className="text-[11.5px] leading-relaxed text-ink-muted">
-        Every schematic below is derived directly from the running simulation (no separate gate
-        state): blue wires and values are logic <strong className="text-ink">1</strong>, dim
-        wires are logic <strong className="text-ink">0</strong>. Gates are drawn as real AND, OR,
-        NAND, NOR, XOR, NOT and D flip-flop symbols; the inputs and outputs update on every clock
-        edge.
-      </p>
-
-      <GateCard
-        index="01"
-        title="Address multiplexer"
-        subtitle="A(11:0) selects the row address, column counter, refresh counter row or mode-register word through AND product terms and OR gates."
-        meta={
-          <>
-            <Pill tone="var(--accent)">source {nets.mux.source ?? 'none'}</Pill>
-            <Pill tone="var(--ok)">A = 0x{formatHex(nets.mux.value, derived.addressHexDigits)}</Pill>
-          </>
-        }
-      >
-        <MuxSvg nets={nets.mux} />
-      </GateCard>
-
-      <GateCard
-        index="02"
-        title="Row decoder"
-        subtitle="Each row bit is inverted by a NOT gate to form its complement; one AND gate per word line decodes one-hot. The enabled word line opens the row in the memory cell array."
-        meta={
-          <>
-            <Pill tone="var(--row)">row {nets.decoder.row}</Pill>
-            <Pill tone={nets.decoder.valid ? 'var(--accent)' : 'var(--faint)'}>
-              enable {nets.decoder.valid}
-            </Pill>
-            <Pill tone="var(--accent)">
-              WL {nets.decoder.activeWordLine ?? '—'}
-            </Pill>
-          </>
-        }
-      >
-        <DecoderSvg nets={nets.decoder} />
-      </GateCard>
-
-      <GateCard
-        index="03"
-        title="Refresh counter"
-        subtitle="A ripple-carry incrementer built from NOT, XOR and AND gates feeding D flip-flops. The flip-flops capture D on the rising clock edge of the last REF_WAIT cycle (increment pulse)."
-        meta={
-          <>
-            <Pill tone="var(--refresh)">Q = {nets.counter.qValue}</Pill>
-            <Pill tone="var(--accent)">D = {nets.counter.dValue}</Pill>
-            <Pill tone={nets.counter.incrementPulse ? 'var(--ok)' : 'var(--faint)'}>
-              increment {nets.counter.incrementPulse}
-            </Pill>
-          </>
-        }
-      >
-        <RefreshCounterSvg nets={nets.counter} />
-      </GateCard>
-
-      <GateCard
-        index="04"
-        title="Arbiter"
-        subtitle="Refresh pending AND refresh enabled is inverted to form the refresh request. The request blocks the CPU path and wins IDLE; READY is asserted only when idle with no request."
-        meta={
-          <>
-            <Pill tone={nets.arbiter.grantRefresh ? 'var(--refresh)' : 'var(--accent)'}>
-              grant {nets.arbiter.grantRefresh ? 'refresh' : nets.arbiter.grantCpu ? 'CPU' : '—'}
-            </Pill>
-            <Pill tone="var(--ok)">READY {nets.arbiter.ready}</Pill>
-            <Pill tone="var(--warn)">BUSY {nets.arbiter.busy}</Pill>
-          </>
-        }
-      >
-        <ArbiterSvg nets={nets.arbiter} />
-      </GateCard>
-
-      <GateCard
-        index="05"
-        title="Command encoder"
-        subtitle="State flags and the operation bit are decoded into one-hot command terms, ORed into the active-low RAS/CAS/WE equations and inverted to drive the command pins."
-        meta={
-          <>
-            <Pill tone="var(--accent)">{COMMAND_LABEL[sig.command]}</Pill>
-            <Pill tone="var(--ok)">pins {pinsText}</Pill>
-          </>
-        }
-      >
-        <div className="gate-flag-strip" aria-label="State flags and operation inputs">
-          <span className="gate-flag-label">state</span>
-          {ALL_STATES.map((name) => {
-            const on = nets.encoder.flags.find((item) => item.state === name)?.on ?? 0;
-            return (
-              <span
-                key={name}
-                className={`gate-flag ${on ? 'is-on' : ''}`}
-                title={`${name} = ${on}`}
-              >
-                {name}
-                <b>{on}</b>
-              </span>
-            );
-          })}
-          <span className="gate-flag-label">op</span>
-          <span className={`gate-flag ${nets.encoder.opRead ? 'is-on' : ''}`}>
-            read<b>{nets.encoder.opRead}</b>
-          </span>
-          <span className={`gate-flag ${nets.encoder.opWrite ? 'is-on' : ''}`}>
-            write<b>{nets.encoder.opWrite}</b>
-          </span>
-          <span className={`gate-flag ${nets.encoder.opRefresh ? 'is-on' : ''}`}>
-            refresh<b>{nets.encoder.opRefresh}</b>
-          </span>
-        </div>
-        <EncoderSvg nets={nets.encoder} />
-        <div className="gate-table-wrap">
-          <table className="gate-table">
-            <thead>
-              <tr>
-                <th>command</th>
-                <th>CS_n</th>
-                <th>RAS_n</th>
-                <th>CAS_n</th>
-                <th>WE_n</th>
-              </tr>
-            </thead>
-            <tbody>
-              {COMMAND_ORDER.map((name) => {
-                const pin = COMMAND_TABLE[name];
-                const active = sig.command === name;
+            <g className="gl-junctions" aria-hidden>
+              {layout.junctions.map((junction) => {
+                const port = model.portById[junction.portId];
+                const on = port ? portOn(port) : false;
                 return (
-                  <tr key={name} className={active ? 'is-active' : ''}>
-                    <td>
-                      {active ? '▸ ' : ''}
-                      {COMMAND_LABEL[name]}
-                    </td>
-                    <td>{pin.csN ? 'H' : 'L'}</td>
-                    <td>{pin.rasN ? 'H' : 'L'}</td>
-                    <td>{pin.casN ? 'H' : 'L'}</td>
-                    <td>{pin.weN ? 'H' : 'L'}</td>
-                  </tr>
+                  <circle
+                    key={junction.portId}
+                    cx={junction.x}
+                    cy={junction.y}
+                    r={4.6}
+                    className={`gl-junction ${on ? 'is-one' : 'is-zero'}`}
+                  />
                 );
               })}
-            </tbody>
-          </table>
+            </g>
+
+            {pulseVisible ? (
+              <g className="gl-pulses" key={pulse.seq} aria-hidden>
+                {pulse.wires.map((wire) => {
+                  const route = layout.wires[wire.id];
+                  if (!route) return null;
+                  return (
+                    <path
+                      key={`p-${wire.id}`}
+                      d={wirePath(route)}
+                      pathLength={100}
+                      className={`gl-pulse ${wire.value ? 'is-one' : 'is-zero'}`}
+                    />
+                  );
+                })}
+                {pulse.wires.map((wire) => {
+                  const point: Point | undefined = layout.ports[`${wire.to.block}.${wire.to.port}`];
+                  if (!point) return null;
+                  return (
+                    <circle
+                      key={`a-${wire.id}`}
+                      cx={point.x}
+                      cy={point.y}
+                      r={8}
+                      className={`gl-arrive ${wire.value ? 'is-one' : 'is-zero'}`}
+                      style={{ animationDelay: `${Math.round(pulseMs * 0.82)}ms` }}
+                    />
+                  );
+                })}
+              </g>
+            ) : null}
+          </svg>
+        ) : (
+          <div className="gl-loading" role="status">
+            Laying out the connected circuit…
+          </div>
+        )}
+      </div>
+
+      {/* Top control strip (screen-space) */}
+      <div className="gl-top">
+        <div className="gl-top-title">
+          <LayersIcon size={15} />
+          <strong>Gate level</strong>
+          <span className="gl-chip">cycle #{state.cycle}</span>
+          <span className="gl-chip gl-chip-state" style={{ '--tone': fsmTone } as CSSProperties}>
+            FSM {state.fsm.state}
+          </span>
+          <div className="gl-zoom" role="group" aria-label="Zoom controls">
+            <button type="button" onClick={() => zoomBy(1.25)} title="Zoom in (+)" aria-label="Zoom in">
+              +
+            </button>
+            <button type="button" onClick={() => zoomBy(0.8)} title="Zoom out (-)" aria-label="Zoom out">
+              −
+            </button>
+            <button type="button" className="gl-zoom-fit" onClick={backToFull} title="Fit full circuit (0)" aria-label="Fit full circuit">
+              Fit
+            </button>
+          </div>
         </div>
-      </GateCard>
+        <div className="gl-top-controls">
+          <button type="button" className="btn btn-sm btn-run" onClick={sim.start} disabled={sim.running} title="Run the simulation clock">
+            <PlayIcon size={13} /> Run
+          </button>
+          <button type="button" className="btn btn-sm btn-pause" onClick={sim.pause} disabled={!sim.running} title="Pause the simulation clock">
+            <PauseIcon size={13} /> Pause
+          </button>
+          <button type="button" className="btn btn-sm btn-step" onClick={stepWithPulse} disabled={sim.running} title="Advance one clock cycle and play one pulse">
+            <StepIcon size={13} /> Step
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={sim.resetSimulation} title="Reset the controller and memory">
+            <ResetIcon size={13} /> Reset
+          </button>
+          <div className="gl-speed">
+            <label htmlFor="gl-speed-slider">Speed</label>
+            <input
+              id="gl-speed-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={sliderValue}
+              onChange={(event) => sim.setSpeedFromSlider(Number(event.target.value))}
+              className="slider slider-sm"
+              style={{ '--fill': `${sliderValue}%` } as CSSProperties}
+              aria-valuetext={formatSpeed(sim.speed)}
+              title={`Simulation speed: ${formatSpeed(sim.speed)}`}
+            />
+            <span className="gl-speed-val">{formatSpeed(sim.speed)}</span>
+          </div>
+          <button
+            type="button"
+            className="gl-toggle"
+            data-on={animate}
+            aria-pressed={animate}
+            onClick={() => setAnimate((value) => !value)}
+            title="Toggle travelling pulses and clock-edge flashes (wire colours stay live)"
+          >
+            Animate {animate ? 'on' : 'off'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost gl-back"
+            onClick={backToFull}
+            disabled={!zoomed}
+            title="Back to the full circuit (Esc)"
+          >
+            <CollapseIcon size={13} /> Back to full circuit
+          </button>
+          <button
+            type="button"
+            className="gl-close"
+            onClick={onClose}
+            aria-label="Close Gate Level view"
+            title="Close (Esc at full circuit)"
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+      </div>
+
+      {/* Group + logic value legend (full-circuit view only) */}
+      {fitMode && !expanded.mux && !expanded.decoder ? (
+      <aside className="gl-legend" aria-label="Wire colour legend">
+        <div className="gl-legend-row">
+          <span className="gl-legend-head">Wire core</span>
+          <span className="gl-legend-item">
+            <i className="gl-swatch gl-swatch-core is-one" /> 1 = HIGH
+          </span>
+          <span className="gl-legend-item">
+            <i className="gl-swatch gl-swatch-core is-zero" /> 0 = LOW
+          </span>
+        </div>
+        <div className="gl-legend-row">
+          <span className="gl-legend-head">Jacket</span>
+          {GROUP_ORDER.map((group) => (
+            <span className="gl-legend-item" key={group}>
+              <i
+                className="gl-swatch gl-swatch-jacket"
+                style={{ '--group': SIGNAL_GROUP_COLORS[group] } as CSSProperties}
+              />
+              {SIGNAL_GROUP_LABELS[group]}
+            </span>
+          ))}
+        </div>
+      </aside>
+      ) : null}
+
+      {/* Minimap */}
+      {layout && size.w > 0 ? (
+        <svg
+          className="gl-minimap"
+          width={MINIMAP_W}
+          height={MINIMAP_H}
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          preserveAspectRatio="xMidYMid meet"
+          onPointerDown={(event) => {
+            event.stopPropagation();
+            onMiniClick(event);
+          }}
+          aria-label="Minimap: click to move the camera"
+        >
+          {model.blocks.map((block) => {
+            const box = layout.blocks[block.id];
+            if (!box) return null;
+            return (
+              <rect
+                key={block.id}
+                x={box.x}
+                y={box.y}
+                width={box.width}
+                height={box.height}
+                rx={14}
+                className={`gl-mini-block ${focusedBlock === block.id ? 'is-focused' : ''}`}
+              />
+            );
+          })}
+          <rect
+            className="gl-mini-view"
+            x={camera.x}
+            y={camera.y}
+            width={viewW}
+            height={viewH}
+            rx={12}
+          />
+        </svg>
+      ) : null}
+
+      {/* Bottom strip: one-line cycle explanation + drivers */}
+      <footer className="gl-bottom">
+        <span className="gl-expl" style={{ '--tone': explanation.tone } as CSSProperties}>
+          <i className="gl-expl-dot" aria-hidden />
+          {explanation.text}
+        </span>
+        <span className="gl-drivers" title={drivers}>
+          <strong>Driving:</strong> {drivers}
+        </span>
+        {reduced ? <span className="gl-note">Reduced motion: colours only</span> : null}
+        {!reduced && sim.speed > PULSE_MAX_CPS ? (
+          <span className="gl-note">Fast clock: pulses off, colours live</span>
+        ) : null}
+        <span className="sr-only">
+          {model.blocks.length} blocks, {model.wires.length} wires, {ADDRESS_BUS_BITS}-bit address bus.
+        </span>
+      </footer>
     </div>
   );
 }
+
+
 

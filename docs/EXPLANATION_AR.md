@@ -2,7 +2,7 @@
 
 > **SDRAM Controller Simulator** — مشروع مادة عمارة الحاسوب (Computer Architecture) وفق محاضرة `docs/lecture_4.md`.
 > هذا الملف يشرح المشروع بالعربي بأسلوب مبسّط مع الحفاظ على المصطلحات التقنية بالإنجليزي، ويحتوي على:
-> مخطط الكتل (Block Diagram)، جدول الأوامر، التوقيتات وأمثلة كاملة دورة بدورة، الـ Refresh والتحكيم، جدول ربط الكود بالعتاد (Hardware ↔ Code Mapping)، شرح الـ Gate Level والـ Lecture Examples، سيناريو عرض جاهز أمام الدكتور، وأسئلة متوقعة مع إجاباتها.
+> مخطط الكتل (Block Diagram)، جدول الأوامر، التوقيتات وأمثلة كاملة دورة بدورة، الـ Refresh والتحكيم، جدول ربط الكود بالعتاد (Hardware ↔ Code Mapping)، شرح شاشة Gate Level المتصلة (Full-screen) والـ Lecture Examples، سيناريو عرض جاهز أمام الدكتور، وأسئلة متوقعة مع إجاباتها.
 
 ---
 
@@ -431,7 +431,9 @@ sequenceDiagram
 | Data Bus ثلاثي الحالة | `buildSignals()` → `signals.dataBus = { owner, value, beat }` | `owner: 'controller'` للكتابة، `'dram'` للقراءة، `null` = High-Z. يظهر في `BlockDiagram` و `TimingDiagram` والـ Live interface. |
 | إشارات الخرج والحالة | `buildSignals()` → `Signals` | `command`, `commandPins`, `addressBus`, `columnCounter`, `csN/rasN/casN/weN`, `dataBus`, `ack`, `ready`, `busy`, `active`, `refreshing`, `refreshPending`, `refreshEnabled`. |
 | Retention Timer (لكل صف) | `state.rowAges[]` في القسم 5 من `step()` | زيادة العمر للصفوف غير المحمية، وتصفير الصفوف المحمية، والتلف عند `retentionLimitCycles + 1`. |
-| Gate-Level Netlist | `src/core/gates.ts` → `deriveGateNets`, `deriveAddressMux`, `deriveRowDecoder`, `deriveRefreshCounter`, `deriveArbiter`, `deriveCommandEncoder` + بوابات `gateNot/gateAnd/...` | دوال نقية تُشتق من `SimState` مباشرة (لا حالة بوابات منفصلة). `src/ui/components/GateLevel.tsx` يرسمها كرموز SVG حقيقية مع قيم 0/1 على الأسلاك. |
+| Gate-Level Netlist | `src/core/gates.ts` → `deriveGateNets`, `deriveAddressMux`, `deriveRowDecoder`, `deriveRefreshCounter`, `deriveArbiter`, `deriveCommandEncoder` + بوابات `gateNot/gateAnd/...` | دوال نقية تُشتق من `SimState` مباشرة (لا حالة بوابات منفصلة). |
+| Gate-Level Circuit | `src/core/circuit.ts` → `buildCircuitModel` | يبني دائرة واحدة متصلة: 14 كتلة على أعمدة مراحل ثابتة، منافذ على الحواف (`edge` + `row`)، 31 سلكاً معنوناً بقيم 0/1 الحية، ونقاط توصيل للمروحيات (fan-out). |
+| Gate-Level Layout | `src/ui/circuitLayout.ts` → `layoutCircuit`, `layoutCircuitCached`, `wirePath` | ELK يحدد إحداثيات y للكتل، ثم موجّه قنوات حتمي يحترم العناوين: مسارات متعامدة فقط، أقواس hop عند التقاطع، نقاط junction عند التفرع، وتخزين مؤقت حسب `layoutKey` (لا يُعاد الحساب مع كل دورة). `GateLevel.tsx` يرسم النموذج والتخطيط مع التكبير/التحريك/الـ minimap والنبضات. |
 | Waveform Recorder | `state.trace` (آخر 96 عيّنة، `TRACE_LIMIT`) | كل عيّنة `{ cycle, fsm, signals }`؛ تُرسم في `TimingDiagram.tsx` (آخر 38 دورة، وتتوسع عند التكبير). |
 | Event Logger | `state.log` (آخر 240 حدثاً، `LOG_LIMIT`) | `LogKind` مثل `RESET, REFRESH_DUE, CPU_REQ, ARB_REFRESH, ARB_ACCESS, MODE_SET, ACCESS_START, TIMING, WRITE_COMMIT, READ_CAPTURE, CORRUPT_READ, ACK, PRECHARGE, REFRESH_START, REFRESH_ROW, IDLE, RETENTION_EXPIRED` — تُعرض في `EventLog.tsx`. |
 | Highlighting للرسومات | `src/core/selectors.ts` → `getSelectedCell`, `getActiveBlocks`, `getActivePath`, `getMaStageLabel` | دوال قراءة فقط (read-only) تستخرج من الحالة ما تُبرزه المخططات (مثل نافذة أعمدة الـ burst). |
@@ -452,20 +454,20 @@ sequenceDiagram
 
 ### 9.4 لماذا هذا التصميم جيد؟
 
-- **Core نقي (pure):** لا يعتمد على React ولا على الـ DOM، و `step` لا تعدّل الحالة القديمة أبداً (اختبار يجمّد الحالة بالكامل `Object.freeze` ويتأكد). نفس المدخلات تعطي دائماً نفس النتيجة (deterministic)، وهذا ما يجعل الاختبارات الـ 63 ممكنة وموثوقة.
+- **Core نقي (pure):** لا يعتمد على React ولا على الـ DOM، و `step` لا تعدّل الحالة القديمة أبداً (اختبار يجمّد الحالة بالكامل `Object.freeze` ويتأكد). نفس المدخلات تعطي دائماً نفس النتيجة (deterministic)، وهذا ما يجعل الاختبارات الـ 79 ممكنة وموثوقة.
 - **الواجهة تعرض فقط:** أي معلومة تظهر على الشاشة مصدرها `SimState` أو `selectors` أو `gates.ts`، مما يمنع تناقضاً بين الرسم والمنطق.
-- **الـ Gate Level مشتق من نفس الحالة:** لا توجد حالة بوابات منفصلة يمكن أن تختلف عن المحاكي؛ `gates.test.ts` يتحقق من تطابقها مع المحرك في كل دورة.
+- **الـ Gate Level مشتق من نفس الحالة:** لا توجد حالة بوابات منفصلة يمكن أن تختلف عن المحاكي؛ `gates.test.ts` يتحقق من تطابق الشبكات مع المحرك في كل دورة، و`circuit.test.ts` من نموذج الدائرة المتصلة، و`circuitLayout.test.ts` من التخطيط والموجّه.
 - **قابلية التوسع:** يمكن استبدال الواجهة بالكامل أو تشغيل المحرك في Node أو في اختبارات دون لمس `src/core`.
 
 ---
 
 ## 10. أين أجد كل شيء في الواجهة؟
 
-الواجهة شاشة واحدة (single-screen dashboard) مع شريط علوي ولوحات في المنتصف ودرج تفتيش (Inspector drawer) بستة تبويبات:
+الواجهة شاشة واحدة (single-screen dashboard) مع شريط علوي ولوحات في المنتصف ودرج تفتيش (Inspector drawer) بخمسة تبويبات، بالإضافة إلى شاشة **Gate Level** كاملة الشاشة التي تُفتح من الشريط العلوي:
 
 | اللوحة / التبويب | ماذا تعرض / تفعل؟ |
 | --- | --- |
-| **Top bar** | اسم المشروع، جملة شرح للدورة الحالية، رقم الدورة، أزرار فتح التبويبات (`Log`, `Examples`, `Gate level`, `Settings`, `Refresh math`) وزر تبديل الوضع الليلي/النهاري. الصف الثاني: العنوان (HEX/BIN مع `0x`/`0b`)، البيانات، `Read`, `Write`, `Run/Pause`, `Step`, `Reset`، سرعة المحاكاة (1–1200 cycles/s)، أزرار السيناريوهات `P1`–`P4`، مفتاح `REF ON/OFF`، ومصابيح الحالة الخمسة. |
+| **Top bar** | اسم المشروع، جملة شرح للدورة الحالية، رقم الدورة، أزرار فتح تبويبات الدرج (`Log`, `Examples`, `Settings`, `Refresh math`، وشريحة العنوان تفتح `Address`)، وزر **Gate level** لفتح شاشة الدائرة المتصلة كاملة الشاشة، وزر تبديل الوضع الليلي/النهاري. الصف الثاني: العنوان (HEX/BIN مع `0x`/`0b`)، البيانات، `Read`, `Write`, `Run/Pause`, `Step`, `Reset`، سرعة المحاكاة (1–1200 cycles/s)، أزرار السيناريوهات `P1`–`P4`، مفتاح `REF ON/OFF`، ومصابيح الحالة الخمسة. |
 | **Status lamps** | `READY`, `BUSY`, `ACTIVE`, `REFRESHING`, `REF_PEND` (مع تلميح يشرح كل مصباح). |
 | **Block diagram** (لوحة قابلة للتكبير) | المتحكم خارج الـ SDRAM والكتل الداخلية للـ SDRAM؛ الكتل النشطة تتوهج، وتظهر قيم `A(11:0)` و `D(7:0)` والأطراف في لوحة Live interface. |
 | **FSM diagram** (قابلة للتكبير) | الحالات الـ 11 والانتقالات؛ الحالة الحالية والعملية و `elapsed/duration` مضوءة. |
@@ -473,7 +475,7 @@ sequenceDiagram
 | **Live Timing Diagram** (قابلة للتكبير) | آخر 38 دورة: `CLK, REQ, CMD, CS_n, RAS_n, CAS_n, WE_n, A(11:0), COL CTR, D(7:0), ACK, BUSY, REFRESHING, REF_PEND` + شريط الحالة؛ مرّر المؤشر على أي دورة لرؤية قيمها بالضبط. |
 | **Inspector: Event log** | كل الأحداث بالترتيب الزمني (الأحدث أعلى) مع فلاتر: All / Access / Refresh / Warnings. |
 | **Inspector: Lecture Examples** | ثلاث حاسبات قابلة للتعديل (Byte rate، Memory bandwidth، Refresh schedule) بزر `Reset defaults` + قسم مقارنة Interleaved / DDR / RDRAM. |
-| **Inspector: Gate Level** | خمس بطاقات مخططات بوابات حية: Address multiplexer، Row decoder، Refresh counter، Arbiter، Command encoder + جدول الحقيقة للأوامر مع تظليل الأمر النشط. |
+| **Inspector: Gate Level (شاشة كاملة)** | زر `Gate level` في الشريط العلوي يفتح مخططاً واحداً متصلاً لكل المتحكم: `CPU inputs` و`Refresh timer` ← `Arbiter` ← `Control FSM` ← `Command encoder` ← `SDRAM pins`، و`Control FSM` ← `Mux select` ← `Address mux` ← `Address pins`، و`Refresh counter` + `row/col/mode` ← `Address mux`، و`Control FSM` ← `Row decoder` ← `Memory array`، و`Control FSM` ← `Status logic` ← `Status pins`. أسلاك حية (أزرق = 1، رمادي = 0) مع جاكيت/لافتة بلون المجموعة، hop arcs، junction dots، تكبير/تحريك/`Fit`/minimap، وتوسيع `Address mux` (`×12 bits`) و`Row decoder` (`×16 word lines`) بالنقر. |
 | **Inspector: Address** | تفكيك العنوان إلى بتات row و column بالألوان + قيمة `A(11:0)` الآن + مصدر العنوان. |
 | **Inspector: Refresh & math** | مفتاح `Automatic refresh` وحالة المؤقت، إحصائيات الـ refresh، بطاقة الحساب الواقعي (64 ms / 4096 / 2083)، أرقام sweep/retention الحالية، وبطاقات السيناريوهات الأربعة. |
 | **Inspector: Settings** | تعديل `rowBits, colBits, tRCD, CAS latency, burst length, tRAS, tRP, tRFC, refreshInterval, retentionLimit, clockPeriodNs` مع تحقق فوري، ملخص مشتق (`tRC`, ACTIVE → IDLE, AUTO REFRESH → IDLE, sweep)، وتحذير إذا كان sweep أطول من الـ retention، وزر `Apply & reset`. |
@@ -523,15 +525,20 @@ sequenceDiagram
 2. **اشرح:** «من الدورة 0 إلى 800 الصفوف سليمة؛ عند 801 يتجاوز العمر الحد المسموح فتُعتبر بيانات كل صف تالفة. القيم القديمة ما زالت معروضة للتوضيح لكنها موسومة كبيانات مفقودة.»
 3. **عرض إضافي سريع للإصلاح:** بعد التوقف اضغط على الخلية `R3, C10` (يصبح العنوان `0x3A`)، اكتب `5A` في حقل البيانات، ثم **Write** ثم شغّل/Step حتى `ACK` (الدورة 809) → تتحول الخلايا الأربع للأعمدة 10–13 إلى `0x5A` وتختفي عنها علامة التلف، بينما تبقى باقي الخلايا تالفة! (لأن الكتابة تُصلح فقط الخلايا التي يكتبها الـ burst.)
 
-### (6) Gate Level — تبويب البوابات (دقيقة ونصف)
+### (6) Gate Level — الدائرة المتصلة كاملة الشاشة (دقيقة ونصف)
 
-- من الشريط العلوي اضغط **Gate level** (أو `فوق`: زر Layers). اشرح أن كل الأسلاك مشتقة من `SimState` الحالية وليس هناك محاكاة بوابات منفصلة:
-  - **01 Address multiplexer:** في `ACTIVE` يظهر `source row` والصف على `A[6:0]` (بوابات AND لكل مصدر ثم OR)؛ بعد خطوة إلى `COL_CMD` يتحول المصدر إلى `column`؛ في `AUTO REFRESH` يظهر `refresh`؛ في `MODE_SET` تظهر كلمة الـ mode (`0x22`/`0x23`).
-  - **02 Row decoder:** بوابات NOT لقلب بتات الصف ثم AND لكل word line؛ أثناء `ACTIVE`..`PRE_WAIT` يكون `enable = 1` وتضيء `WL 3` فقط (one-hot)؛ في `IDLE` كل شيء 0.
-  - **03 Refresh counter:** مع P3 أو بعد 40 دورة، أظهر `Q = 0`, `D = 1` ونبضة `increment = 1` في آخر دورة `REF_WAIT` (الدورة 48)، ثم بعد خطوة واحدة `Q = 1`, `D = 2`. اشرح سلسلة الحمل (carry) ببوابات AND و XOR و NOT و D flip-flops.
-  - **04 Arbiter:** في P3 أثناء انتظار الـ CPU في `IDLE` مع refresh معلّق: `ref_req = 1` و `grant_refresh = 1` و `cpu_ok = 0` و `grant_cpu = 0`؛ وعند الخمول التام `READY = 1` و `BUSY = 0`.
-  - **05 Command encoder:** شريط الحالة (state flags) يضيء حالة واحدة فقط + op bit؛ بوابات OR ثم NOT تنتج `RAS_n/CAS_n/WE_n`، وسلك `CS_n` مربوط بـ tie low؛ جدول الحقيقة يظلل الأمر النشط (مثلاً `READ` → `L H L H`).
-- اختم: «`gates.test.ts` فيه 18 اختباراً تتحقق أن هذه البوابات تطابق المحرك في كل دورة.»
+- من الشريط العلوي اضغط **Gate level**. تُفتح شاشة كاملة بمخطط واحد متصل لكل المتحكم. الشريط العلوي داخل الشاشة فيه `cycle`، `FSM state`، `Run/Pause/Step/Reset`، سرعة التشغيل، `Animate`، وأزرار `+`/`-`/`Fit`؛ والشريط السفلي يشرح الدورة الحالية ومن يقود ماذا.
+- **المسار من اليسار إلى اليمين:**
+  - `CPU inputs` (REQ/RW/A/D) و`Refresh timer` ← `Arbiter` ← `Control FSM` ← `Command encoder` ← `SDRAM pins`.
+  - `Control FSM` ← `Mux select` ← `Address mux` ← `Address pins`.
+  - `Refresh counter` + `row/col/mode` من الـ CPU ← `Address mux`، ثم `Address mux` ← `Row decoder` ← `Memory array`.
+  - `Control FSM` ← `Status logic` ← `Status pins` (`BUSY/ACTIVE/REFRESHING/READY`).
+- اشرح أن الأسلاك حية: أزرق = 1 ورمادي = 0، والجاكيت/اللافتة الرقيقة بلون المجموعة (request/command/address/refresh/status) كما في الـ legend أعلى اليسار. كل سلك له لافتة واحدة فقط، والمسارات متعامدة مع hop arcs عند التقاطع وjunction dots عند التفرع.
+- **تجربة مباشرة:** شغّل P1 أو اضغط Step وراقب النبضة تسير من المصدر إلى الوجهة ثم تتوهج الكتلة الوجهة. `Pause` تجمّد القيم، و`Step` تشغّل نبضة واحدة فقط. (مع `prefers-reduced-motion` يتحول التحديث إلى لون فقط.)
+- **توسيع النواقل:** انقر `Address mux` فيتوسع في مكانه إلى 12 صفاً (`A0..A11` مع `(ext)` للبتات الممتدة)؛ وانقر `Row decoder` فيتوسع إلى 16 word line (`WL0..WL15`). النص يبقى مقروءاً (الحد الأدنى ≈ 12 px عند 1366×768). `Fit` أو `Esc` يعيدك للدائرة الكاملة، و`Esc` مرة أخرى يغلق الشاشة.
+- **التكبير والتحريك:** عجلة الفأرة للتقريب/الإبعاد، السحب للتحريك، `+`/`-`/`Fit`، والـ minimap أسفل اليسار؛ والنقر على أي كتلة يقرّب إليها.
+- اربط بالدروس: في `ACTIVE` يظهر الصف على `A` و`rowOpen` يفتح الـ decoder؛ في `COL_CMD` يتحول `sel` إلى العمود؛ في `AUTO_REFRESH` يظهر صف الـ refresh من الـ counter على `A`؛ وفي `MODE_SET` تظهر كلمة الـ mode (`0x22`/`0x23`).
+- اختم: «`gates.test.ts` (18 اختباراً) يتحقق من تطابق الشبكات مع المحرك، و`circuit.test.ts` (11) يتحقق من نموذج الدائرة المتصلة، و`circuitLayout.test.ts` (5) يتحقق من التخطيط (لا تعارض لافتات/كتل/أسلاك، كل تقاطع له hop، وكل مسار متعامد) — الإجمالي 79 اختباراً في 9 ملفات.»
 
 ### (7) Lecture Examples — تبويب الحاسبات (دقيقة)
 
@@ -549,7 +556,7 @@ sequenceDiagram
 
 ### (9) الخاتمة (20 ثانية)
 
-- «المحرك مكتوب كدوال نقية `step(state, inputs)` منفصلة تماماً عن الواجهة، ومغطى بـ **63 اختباراً** في 7 ملفات تشمل جدول الأوامر، توقيتات BL4/BL8 والـ MRS، الـ refresh والتحكيم، الـ retention، والـ Gate-Level netlists. والواجهة تعرض الحالة فقط.»
+- «المحرك مكتوب كدوال نقية `step(state, inputs)` منفصلة تماماً عن الواجهة، ومغطى بـ **79 اختباراً** في 9 ملفات تشمل جدول الأوامر، توقيتات BL4/BL8 والـ MRS، الـ refresh والتحكيم، الـ retention، والـ Gate-Level netlists ونموذج الدائرة المتصلة وتخطيطها. والواجهة تعرض الحالة فقط.»
 - اذكر أن الشرح الكامل في `docs/EXPLANATION_AR.md` والتشغيل عبر `npm install` ثم `npm run dev` والاختبارات عبر `npm test` والبناء عبر `npm run build`.
 
 ---
@@ -632,9 +639,11 @@ sequenceDiagram
 
 - `step` يعمل على نسخ (clones) من المصفوفة والكائنات القابلة للتعديل، ثم يُرجع كائن `SimState` جديداً بالكامل. يوجد اختبار يجمّد الحالة بعمق (`deepFreeze`) ثم ينفذ `step` ويتأكد من عدم حدوث أي تعديل. ولا توجد عشوائية أو `Date.now()` داخل الـ core، لذلك نفس تسلسل المدخلات يعطي دائماً نفس النتائج (اختبار determinism).
 
-### س17: كيف يعمل تبويب Gate Level؟ وهل هو محاكاة منفصلة؟
+### س17: كيف تعمل شاشة Gate Level المتصلة؟ وهل هي محاكاة منفصلة؟
 
-- لا، ليست محاكاة منفصلة. `src/core/gates.ts` دوال نقية تأخذ `SimState` وتعيد خمس شبكات (netlists): Address Mux (بوابات AND لمصادر row/column/refresh/mode ثم OR)، Row Decoder (NOT + AND لكل word line مع enable)، Refresh Counter (NOT/XOR/AND + D flip-flops مع increment pulse)، Arbiter (NAND + NOT لطلب الـ refresh، وأولوية له، و READY/BUSY)، Command Encoder (state flags + op → بوابات OR ثم NOT للأطراف، و `CS_n` مربوط بـ 0). الواجهة ترسم رموز البوابات الحقيقية وتكتب 0/1 على كل سلك. اختبارات `gates.test.ts` (18 اختباراً) تتحقق من تطابق هذه الشبكات مع المحرك في كل دورة.
+- لا، ليست محاكاة منفصلة. `src/core/gates.ts` دوال نقية تأخذ `SimState` وتعيد خمس شبكات (netlists): Address Mux (بوابات AND لمصادر row/column/refresh/mode ثم OR)، Row Decoder (NOT + AND لكل word line مع enable)، Refresh Counter (NOT/XOR/AND + D flip-flops مع increment pulse)، Arbiter (NAND + NOT لطلب الـ refresh، وأولوية له، و READY/BUSY)، Command Encoder (state flags + op → بوابات OR ثم NOT للأطراف، و `CS_n` مربوط بـ 0).
+- `src/core/circuit.ts` (`buildCircuitModel`) يحوّل هذه الشبكات إلى **دائرة واحدة متصلة**: 14 كتلة على أعمدة مراحل ثابتة، منافذ على الحواف (`edge` + `row`، مع استثناءات التغذية العكسية `stateBusy`)، و31 سلكاً معنوناً بقيم 0/1 الحية. `src/ui/circuitLayout.ts` يضع الكتل بـ **ELK** (`elkjs` محمّل عند الطلب فقط) ثم يوجّه الأسلاك عبر قنوات ثابتة: لافتات الوجهة عند حافة الكتلة التالية، أعمدة رأسية على يسار اللافتات، ممرات أفقية للأسلاك الطويلة، hop arcs عند التقاطع، وjunction dots عند التفرع. كل هذا حتمي ومخزّن مؤقتاً حسب `layoutKey`، ولا يُعاد مع كل دورة.
+- الواجهة ترسم رموز البوابات الحقيقية وتكتب قيمة 0/1 على كل سلك (الأزرق = 1، الرمادي = 0)، مع جاكيت/لافتة رقيقة بلون المجموعة. `circuit.test.ts` (11 اختباراً) يتحقق من نموذج الدائرة، و`circuitLayout.test.ts` (5) يتحقق من التخطيط (لا تعارض لافتات/كتل/أسلاك، كل تقاطع له hop، وكل مسار متعامد)، و`gates.test.ts` (18) يتحقق من تطابق الشبكات مع المحرك في كل دورة.
 
 ### س18: ما الفرق بين `BUSY` و `ACTIVE` و `REFRESHING` و `REFRESH_PENDING`؟ وما علاقتها بـ `READY`؟
 
@@ -676,12 +685,12 @@ sequenceDiagram
 ```bash
 npm install        # تثبيت الحزم
 npm run dev        # تشغيل الواجهة (Vite) على http://localhost:5173
-npm test           # تشغيل 63 اختباراً (Vitest)
+npm test           # تشغيل 79 اختباراً (Vitest)
 npm run build      # فحص TypeScript + بناء الإنتاج في dist/
 npm run preview    # معاينة نسخة الإنتاج
 ```
 
-ملفات الاختبارات (كلها على الـ core النقي — 7 ملفات، 63 اختباراً):
+ملفات الاختبارات (8 ملفات على الـ core النقي + ملف تخطيط الدائرة — 9 ملفات، 79 اختباراً):
 
 | الملف | عدد الاختبارات | ماذا تغطي؟ |
 | --- | --- | --- |
@@ -692,6 +701,8 @@ npm run preview    # معاينة نسخة الإنتاج
 | `src/core/retention.test.ts` | 7 | سليم عند 800 وتالف عند 801 مع تعطيل الـ refresh؛ تحذير تعطيل الـ refresh وإيقاف المؤقت؛ الإبلاغ عن قراءة تالفة وعدم إصلاحها؛ ثبات التلف بعد الـ refresh؛ كتابة burst تُصلح فقط الخلايا التي تلمسها؛ حماية الصف النشط وبقاء الصفوف غير الملموسة تتلف؛ حد retention مخصص يتلف عند `limit + 1` بالضبط. |
 | `src/core/engine.test.ts` | 6 | عدم تعديل الحالة المُدخلة (frozen state)، الحتمية (determinism)، حدود الـ trace والـ log، ثوابت الحالة (`READY/BUSY/ACTIVE/REFRESHING`)، دوال الـ selectors (`getSelectedCell` للطلب المنتظر والنشط، والكتل والمسار المضوء). |
 | `src/core/gates.test.ts` | 18 | بدائيات البوابات (NOT/AND/OR/XOR/NAND/NOR وكل قيمة مشتقة 0 أو 1)؛ Address Mux (حدود AND-OR واختيار row/column/mode/refresh)؛ Row Decoder (المتممات و word lines one-hot مع enable)؛ Refresh Counter (`D = Q + 1` بسلسلة carry، نبضة الزيادة فقط في آخر `REF_WAIT`، والدوران)؛ Arbiter (منح one-hot، أولوية refresh، READY/BUSY)؛ Command Encoder (تطابق الأطراف مع المحرك في كل دورة، وكل أمر one-hot، و `CS_n` منخفض مع NOP)؛ `deriveGateNets` كحزمة واحدة. |
+| `src/core/circuit.test.ts` | 11 | نموذج الدائرة الواحدة: 14 كتلة على مراحل ثابتة، 31 سلكاً معنوناً بأطراف مصدر/هدف حقيقية، الأطراف الخارجية على اليسار/اليمين فقط، منافذ التغذية العكسية على الحافة المقابلة (`fsm.stateBusy` يساراً و`arbiter.stateBusy` يميناً)، صف واحد لكل منفذ على الحافة، junction dots للمروحيات، تطابق قيم الأسلاك الحية مع شبكات البوابات، ترميزات الحالة/العملية، توسيع الكتل العريضة والهندسات البديلة. |
+| `src/ui/circuitLayout.test.ts` | 5 | رسم ELK بمنافذ مثبتة على الحافة الصحيحة؛ أعمدة مراحل من اليسار لليمين؛ كل سلك يبدأ/ينتهي على منفذه بدقة ومتعامد؛ لا سلك يخترق كتلة؛ لافتة واحدة لكل سلك على سلكها ولا تتعارض مع كتلة أو لافتة أو سلك آخر؛ hop arc عند كل تقاطع؛ junction dot على تفرعات المروحيات؛ تخزين التخطيط حسب المفتاح البنيوي؛ نظافة التخطيط عند توسيع mux/decoder؛ بقاء نص 16 px ≥ 12.3 px عند Fit على 1366×768؛ قياس عرض النص واللافتات. |
 
 ---
 
@@ -716,4 +727,4 @@ npm run preview    # معاينة نسخة الإنتاج
 | السيناريوهات | P1 يتوقف عند #6 · P2 عند #8 · P3 عند #18 · P4 عند #801 (256 خلية تالفة) |
 | الحساب الواقعي | `64 ms / 4096 = 15.625 µs` → `2083.33` → **2083 دورة** → sweep ≈ 63.99 ms |
 | Lecture Examples | 16.67 / 66.67 / 88.89 / 133.07 MB/s · 533 / 1066 MB/s · 31.25 µs و 245.76 µs |
-| الاختبارات | 63 اختباراً في 7 ملفات (آخر تشغيل: كلها ناجحة) |
+| الاختبارات | 79 اختباراً في 9 ملفات (آخر تشغيل: كلها ناجحة) |

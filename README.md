@@ -12,6 +12,7 @@ The simulation engine is a **pure, deterministic TypeScript core** (`src/core`) 
 | --- | --- |
 | `v2.1` | Base SDRAM controller simulator: SDRAM commands, BL4/BL8 burst, mode register, refresh and retention, single-screen dashboard. |
 | `v2.2` | Added the Gate Level tab: address multiplexer, row decoder, refresh counter, arbiter and command encoder drawn as live logic gates, with the highlighted command truth table. |
+| `v2.3` | Replaced the drawer Gate Level tab with one full-screen, connected gate-level circuit of the whole SDRAM controller (`Gate level` button in the top bar): ELK-placed stage columns, a deterministic label-aware orthogonal router (hop arcs, junction dots), group-coloured live wires, expandable wide buses (`A(11:0)` mux and row decoder), wheel zoom / drag pan / Fit / minimap, and travelling pulse + FF-flash animation. |
 
 ---
 
@@ -22,32 +23,32 @@ Requirements: Node.js 20+ and npm (developed with Node 26 / npm 11).
 ```bash
 npm install
 npm run dev        # start the Vite dev server (http://localhost:5173)
-npm test           # run the Vitest suite (63 tests in 7 files)
+npm test           # run the Vitest suite (79 tests in 9 files)
 npm run build      # type-check (tsc -b) and produce dist/
 npm run preview    # serve the production build locally
 npm run test:watch # watch mode while editing the core
 ```
 
-Stack: React 18, TypeScript 5.7 (`strict`), Vite 6, Tailwind CSS 3.4 (class-based dark/light theme), Vitest 3. No UI component library; every diagram is hand-written SVG.
+Stack: React 18, TypeScript 5.7 (`strict`), Vite 6, Tailwind CSS 3.4 (class-based dark/light theme), Vitest 3, and [`elkjs`](https://github.com/kieler/elkjs) 0.10 (lazy-loaded layout engine used for Gate Level block placement). No UI component library; every diagram is hand-written SVG.
 
 ---
 
 ## What the simulator shows
 
-- **Top bar (single-screen dashboard)** — brand, a one-line explanation of the current cycle, cycle badge, shortcuts to the six inspector tabs (`Log`, `Examples`, `Gate level`, `Settings`, `Refresh math`) and the theme toggle; row 2 has the CPU address (hex/binary, optional `0x`/`0b` prefix), write data, `Read` / `Write`, `Run` / `Pause`, `Step`, `Reset`, a logarithmic speed slider (1 – 1200 cycles/s), the four guided scenario buttons (`P1`–`P4`), the `REF ON/OFF` switch and the status lamps.
+- **Top bar (single-screen dashboard)** — brand, a one-line explanation of the current cycle, cycle badge, shortcuts to the inspector drawer tabs (`Log`, `Examples`, `Settings`, `Refresh math`; the address chip opens `Address`), the **Gate level** button that opens the full-screen connected circuit, and the theme toggle; row 2 has the CPU address (hex/binary, optional `0x`/`0b` prefix), write data, `Read` / `Write`, `Run` / `Pause`, `Step`, `Reset`, a logarithmic speed slider (1 – 1200 cycles/s), the four guided scenario buttons (`P1`–`P4`), the `REF ON/OFF` switch and the status lamps.
 - **Status lamps** — `READY`, `BUSY`, `ACTIVE`, `REFRESHING`, `REF_PEND` (hover for the full meaning and condition). The live command pins, `A(11:0)` source, `D(7:0)` owner and mode register appear in the block diagram's live-interface panel and in the timing diagram.
 - **Animated SDRAM block diagram** — the controller sits outside the SDRAM: `CPU`, `Arbiter`, `Control logic` (FSM), `Command encoder`, `Refresh timer` and a `Live interface` readout drive `CLK`, `CS_n`, `WE_n`, `RAS_n`, `CAS_n`, `A(11:0)` and `D(7:0)`. Inside the SDRAM: `Address register`, `Control logic`, `Row address mux`, `Column address counter`, `Refresh counter`, `Column decoder`, `I/O logic`, `Data input register`, `Data output register`, `Row address latches`, `Row decoder` and the `16×16` `Memory cell array`. Active blocks and data paths glow.
 - **FSM diagram** — the eleven states `IDLE`, `MODE_SET`, `ACTIVE`, `ROW_WAIT`, `COL_CMD`, `CAS_WAIT`, `DATA`, `PRECHARGE`, `PRE_WAIT`, `AUTO_REFRESH`, `REF_WAIT` with the current state, transition, operation and `elapsed/duration`.
 - **Live timing diagram** — the last 38 clock cycles of `CLK`, `REQ`, decoded `CMD`, `CS_n`, `RAS_n`, `CAS_n`, `WE_n`, `A(11:0)`, `COL CTR`, `D(7:0)`, `ACK`, `BUSY`, `REFRESHING`, `REF_PEND` and the FSM state strip; hover any cycle for its exact values.
 - **Address breakdown** — binary view with row bits and column bits colour-coded, row/column values, and the current source on `A(11:0)` (row, column counter, refresh row or mode word).
 - **Memory grid** — `16×16` array labelled `A(11:0)` / `D(7:0)` with the burst column window highlighted (consecutive columns the burst will touch), target row/column, selected cell, refreshing row, per-row age and corrupted-cell shading; click a cell to copy its address into the address field.
-- **Inspector drawer with six tabs**:
+- **Inspector drawer with five tabs**:
   1. **Event log** — every arbitration decision, command, beat, ACK and retention failure, with All / Access / Refresh / Warnings filters.
   2. **Lecture Examples** — three editable calculators (byte rate, bandwidth, refresh schedule) that reproduce the lecture numbers by default, plus an interleaved / DDR / RDRAM comparison.
-  3. **Gate Level** — five live logic-gate schematics (address mux, row decoder, refresh counter, arbiter, command encoder) drawn with real AND, OR, XOR, NAND, NOR, NOT and D flip-flop symbols, with 0/1 values on every wire driven by the running simulation, and the command truth table with the active command row highlighted.
-  4. **Address** — detailed row/column breakdown.
-  5. **Refresh & math** — `Automatic refresh` switch, refresh statistics, the real-world 64 ms / 4096 rows / 2083-cycle calculation, live sweep/retention numbers and the guided-scenario cards.
-  6. **Settings** — validated editing of geometry, burst/access timing, refresh, retention and clock period, with a derived summary and `Apply & reset`.
+  3. **Address** — detailed row/column breakdown.
+  4. **Refresh & math** — `Automatic refresh` switch, refresh statistics, the real-world 64 ms / 4096 rows / 2083-cycle calculation, live sweep/retention numbers and the guided-scenario cards.
+  5. **Settings** — validated editing of geometry, burst/access timing, refresh, retention and clock period, with a derived summary and `Apply & reset`.
+- **Full-screen Gate Level circuit** (top-bar `Gate level` button) — one connected, left-to-right schematic of the whole controller with live netlist-driven wires: `CPU inputs` and `Refresh timer` → `Arbiter` → `Control FSM` → `Command encoder` → `SDRAM pins`; `Control FSM` → `Mux select` → `Address mux` → `Address pins`; `Refresh counter` + CPU `row`/`col`/`mode` → `Address mux` (also → `Row decoder` → `Memory array`); `Control FSM` → `Status logic` → `Status pins`. Real gate symbols sit inside titled blocks; wires are orthogonal with hop arcs on every crossing and junction dots on fan-outs, labelled once per wire, with bright blue `1` / grey `0` cores and thin group-coloured jackets (request, command, address, refresh, status). The wide `Address mux` and `Row decoder` show a readable bit slice (`×12 bits`, `×16 word lines`) and expand all bits / word lines in place on click. Top strip: cycle, FSM state, Run, Pause, Step, Reset, speed slider, Animate toggle and zoom controls (`+`, `-`, `Fit`, wheel zoom, drag pan, minimap); bottom strip: the current-cycle explanation and which block drives which. Changed wires carry a travelling pulse to a destination glow, flip-flops flash on the clock edge, Step plays one pulse (frozen while paused), and `prefers-reduced-motion` falls back to colour-only updates. Click a block to zoom to it; `Esc` or Close restores the full circuit.
 - **Dark / light theme** — dark by default, remembered in `localStorage`.
 
 ### Keyboard shortcuts
@@ -59,7 +60,8 @@ Active when focus is **not** in an input, select or button, and no panel/drawer 
 | `Space` | Run / Pause |
 | `→` or `S` | Step one clock cycle |
 | `R` | Reset the simulation |
-| `Esc` | Close the expanded panel or the inspector drawer |
+| `+` / `-` / `0` or `F` | Gate Level only: zoom in, zoom out, Fit (full circuit) |
+| `Esc` | Close the expanded panel or the inspector drawer; in Gate Level, step back from zoomed / expanded to the full circuit, then close the overlay |
 
 ### CPU request protocol in the UI
 
@@ -341,15 +343,17 @@ Three editable calculators (each with **Reset defaults**) plus a comparison sect
 
 ---
 
-## Gate Level tab
+## Gate Level circuit (full-screen)
 
-`src/core/gates.ts` is a **pure combinational/sequential derivation over `SimState`** — no separate gate state exists. `deriveGateNets(state)` returns five netlists that the `GateLevel` component draws as real SVG gate symbols with live 0/1 wire labels (blue = logic 1, dim = logic 0):
+The top-bar **Gate level** button opens one full-screen, connected schematic of the whole controller — the drawer keeps five tabs (`Event log`, `Lecture Examples`, `Address`, `Refresh & math`, `Settings`). `src/core/gates.ts` is a **pure combinational/sequential derivation over `SimState`** — no separate gate state exists. `deriveGateNets(state)` returns five netlists, and `src/core/circuit.ts` derives the single-circuit model (14 blocks, their edge-stacked ports, 31 labelled wires and live bit values) from those nets:
 
 1. **Address multiplexer** — for each address bit, four AND product terms (`rowBit·rowSel`, `colBit·colSel`, `refBit·refSel`, `modeBit·modeSel`) feed a 4-input OR; the selected value appears on `A(11:0)` and the outputs are assembled into the live `A` bus value. Covers row, column counter, refresh counter row and mode-register word (bits 0–6, zero-extended to 12).
 2. **Row decoder** — each row bit is inverted by a NOT gate; one AND gate per word line (`rowCount` lines) decodes the row one-hot and is enabled only while a row is open (access `ACTIVE`…`PRE_WAIT` or refresh `AUTO_REFRESH`/`REF_WAIT`).
 3. **Refresh counter** — an `n`-bit ripple incrementer: bit 0 uses a NOT gate, higher bits use XOR (`D = Q ⊕ carry`), and the carry chain uses AND gates (`carryOut = Q · carryIn`). D flip-flops capture `D = Q + 1` on the rising edge of the last `REF_WAIT` cycle, when the increment pulse is high; the counter wraps modulo `2^rowBits`.
 4. **Arbiter** — `NAND(pending, enabled)` inverted by a NOT gate forms `ref_req`; `cpu_ok = AND(cpu_req, NOT(ref_req))`; `grant_refresh = AND(idle, ref_req)`; `grant_cpu = AND(idle, cpu_ok)`; `READY = AND(idle, NOR(ref_req, cpu_req))`; `BUSY = OR(state_busy, OR(ref_req, cpu_req))`, plus live status outputs (`refreshing`, `active`, `req`, `ack`).
-5. **Command encoder** — one state flag per FSM state (exactly one is 1) and operation bits (`read`, `write`, `refresh`) feed the decoded terms `read_cmd = AND(COL_CMD, read)`, `write_cmd = AND(COL_CMD, write)`, `ACTIVE`, `PRECHARGE`, `AUTO_REFRESH`, `MODE_SET`; OR gates form `ras_low`, `cas_low`, `we_low`, each inverted by a NOT gate to drive `RAS_n`, `CAS_n`, `WE_n`; `CS_n` is tied low. A chips strip shows the state/op flags and the truth table highlights the command currently on the pins.
+5. **Command encoder** — one state flag per FSM state (exactly one is 1) and operation bits (`read`, `write`, `refresh`) feed the decoded terms `read_cmd = AND(COL_CMD, read)`, `write_cmd = AND(COL_CMD, write)`, `ACTIVE`, `PRECHARGE`, `AUTO_REFRESH`, `MODE_SET`; OR gates form `ras_low`, `cas_low`, `we_low`, each inverted by a NOT gate to drive `RAS_n`, `CAS_n`, `WE_n`; `CS_n` is tied low.
+
+The schematic draws those nets as real gate symbols inside titled rounded-rectangle blocks, with exactly one label per wire and live 0/1 values (bright blue = logic 1, grey = logic 0; a thin jacket/label tint identifies the request, command, address, refresh and status groups). `src/ui/circuitLayout.ts` uses **ELK** (`elkjs`, lazy-loaded) for block placement and then a deterministic, label-aware orthogonal channel router: destination labels are right-aligned at the next block, vertical trunks are packed left of the labels they cross, skip wires get dedicated horizontal lanes, crossings receive hop arcs and fan-outs receive junction dots. Ports attach exactly on block edges (with explicit left/right feedback exceptions for `stateBusy`), and the router is covered by tests for zero label/block/wire collisions, complete hops and orthogonality. The wide `Address mux` and `Row decoder` blocks show one readable slice (`A0 = 0`, `×12 bits`; `WL0–15`, `×16 word lines`) and expand every bit / word line in place when clicked.
 
 `deriveGateNets` is tested for logical correctness against the engine on every cycle, so the schematics cannot drift away from the simulation.
 
@@ -378,10 +382,12 @@ flowchart LR
     SEL["selectors.ts<br/>getSelectedCell · getActiveBlocks · getMaStageLabel"]
     PRE["presets.ts<br/>PRESETS metadata"]
     GATE["gates.ts<br/>deriveGateNets · mux · decoder · counter · arbiter · encoder"]
+    CIRC["circuit.ts<br/>blocks · ports · wires · live bit values"]
     ENG --> CFG
     ENG --> CMD
     ENG --> ADR
     ENG --> MEM
+    GATE --> CIRC
   end
 
   CORE -->|new SimState| HOOK
@@ -394,7 +400,8 @@ Key rules that keep the project easy to reason about and to grade:
 - **Burst beats are data-driven.** A transaction stores `activeCycle`, `burstStartCycle`, `prechargeCycle`, `burstLength` and `casLatency`; beats and `ACK` are computed from `cycle` versus that window, which is what lets `PRECHARGE` overlap the read tail cleanly.
 - **State is the single source of truth.** The UI keeps no simulation logic. `useSimulator` owns the `SimState`, the animation loop (batches steps per frame according to a cycles-per-second accumulator), and the small CPU-protocol state machine (`REQ` held / one `REQ`-low re-arm cycle / one outstanding request).
 - **Bounded history.** The trace keeps the latest 96 samples (`TRACE_LIMIT`), which feeds the 38-cycle timing diagram; the log keeps the latest 240 entries (`LOG_LIMIT`).
-- **Derived values live in selectors or pure netlist functions.** `getSelectedCell`, `getActiveBlocks`, `getActivePath`, `getMaStageLabel`, `deriveAddressMux`, `deriveRowDecoder`, `deriveRefreshCounter`, `deriveArbiter`, `deriveCommandEncoder` and `deriveGateNets` compute what the diagrams highlight, so the views stay declarative.
+- **Derived values live in selectors or pure netlist functions.** `getSelectedCell`, `getActiveBlocks`, `getActivePath`, `getMaStageLabel`, `deriveAddressMux`, `deriveRowDecoder`, `deriveRefreshCounter`, `deriveArbiter`, `deriveCommandEncoder`, `deriveGateNets` and `buildCircuitModel` compute what the diagrams highlight, so the views stay declarative.
+- **Layout is deterministic and label-aware.** `src/ui/circuitLayout.ts` asks ELK only for block y-placement, then routes every wire through fixed stage channels. Destination labels are placed at the next block edge, vertical trunks are packed to their left, skip wires use horizontal travel lanes, crossings get hop arcs and fan-outs get junction dots; the same structural key always yields the same geometry, and the layout is memoized so live cycles never re-run ELK.
 - **Config is validated at the boundary.** `applyConfig` and `createInitialState` reject invalid configurations; the settings form shows the same messages inline and never partially applies a configuration.
 
 ### Project structure
@@ -419,6 +426,7 @@ Key rules that keep the project easy to reason about and to grade:
 │  │  ├─ selectors.ts           getSelectedCell, getActiveBlocks, getActivePath, getMaStageLabel
 │  │  ├─ presets.ts             Preset metadata
 │  │  ├─ gates.ts               Gate-level netlists (mux, decoder, refresh counter, arbiter, encoder)
+│  │  ├─ circuit.ts             Derived single-circuit model: blocks, edge ports, labelled wires, live values
 │  │  ├─ index.ts               Barrel export
 │  │  ├─ testUtils.ts           Shared test helpers (runAccessStates, stepIdle, deepFreeze)
 │  │  ├─ address.test.ts        (10 tests)
@@ -427,17 +435,20 @@ Key rules that keep the project easy to reason about and to grade:
 │  │  ├─ refresh.test.ts        (10 tests)
 │  │  ├─ retention.test.ts      (7 tests)
 │  │  ├─ engine.test.ts         (6 tests)
-│  │  └─ gates.test.ts          (18 tests)
+│  │  ├─ gates.test.ts          (18 tests)
+│  │  └─ circuit.test.ts        (11 tests)
 │  └─ ui/
 │     ├─ useSimulator.ts        State, run loop, CPU request protocol, presets
 │     ├─ format.ts              Input parsing/formatting, FSM labels, speed mapping
 │     ├─ colors.ts              Semantic signal colors (shared by SVG views)
 │     ├─ describe.ts            One-line cycle explanation for the top bar
+│     ├─ circuitLayout.ts       ELK block placement + label-aware orthogonal router + hop/wire paths
+│     ├─ circuitLayout.test.ts  (5 tests: graph, columns, collisions, hops, wide blocks, text metrics)
 │     └─ components/
 │        ├─ Panel.tsx, icons.tsx, TopBar.tsx, StatusLamps.tsx, Drawer.tsx
 │        ├─ BlockDiagram.tsx, FsmDiagram.tsx, TimingDiagram.tsx, MemoryGrid.tsx
 │        ├─ AddressBreakdown.tsx, EventLog.tsx, RefreshMath.tsx, TimingSettings.tsx
-│        ├─ GateLevel.tsx       Live SVG gate schematics + command truth table
+│        ├─ GateLevel.tsx       Full-screen connected circuit renderer (zoom/pan/minimap, pulses)
 │        └─ LectureExamples.tsx Byte-rate / bandwidth / refresh calculators + comparison
 └─ dist/                        Production build (after npm run build)
 ```
@@ -471,7 +482,7 @@ Per-step inputs are `SimInputs = { req, rw, addr, data, refreshEnabled }`; `refr
 npm test
 ```
 
-**63 tests in 7 files**, all against the pure core (no browser or React involved):
+**79 tests in 9 files** — the pure core plus the ELK circuit-layout helper (no browser or React involved):
 
 | File | Tests | Coverage |
 | --- | --- | --- |
@@ -482,6 +493,8 @@ npm test
 | `src/core/retention.test.ts` | 7 | Intact at age 800 and corrupted at 801 with refresh disabled; disabled-refresh warning and paused countdown; corrupted read reported and not repaired; corrupted flags survive refresh; a write burst repairs only the cells it touches; active row kept fresh while untouched rows expire; custom retention limit corrupts at exactly limit + 1. |
 | `src/core/engine.test.ts` | 6 | `step` does not mutate a deeply frozen state; identical input sequences produce identical states; trace and log limits; READY/BUSY/ACTIVE/REFRESHING invariants hold over long runs; `getSelectedCell` for pending and active requests; active blocks and FSM path selectors. |
 | `src/core/gates.test.ts` | 18 | Gate primitives (NOT/AND/OR/XOR/NAND/NOR truth tables, every derived net is 0 or 1); address mux product terms and live selection (row at ACTIVE, column during READ, mode word at MRS, refresh row at AUTO REFRESH); row decoder complements and one-hot word lines enabled only while a row is open; refresh counter `D = Q + 1` ripple chain, increment pulse only on the last `REF_WAIT` cycle and wrap-around; arbiter one-hot grants, refresh priority and READY/BUSY; command encoder matches the engine on every simulated cycle and asserts each one-hot command term; `deriveGateNets` bundle. |
+| `src/core/circuit.test.ts` | 11 | Single-circuit model: 14 blocks on fixed stages, 31 labelled wires with real source/target ports, terminal pads only on left inputs / right outputs, feedback ports on the opposite edge (`fsm.stateBusy` left, `arbiter.stateBusy` right), one row per edge, fan-out junctions, live bit values matching the gate nets, status/FSM encodings, wide-block expansion and alternate geometries. |
+| `src/ui/circuitLayout.test.ts` | 5 | ELK graph ports fixed on the correct edge; fixed left-to-right columns; every wire starts/ends exactly on its port and is orthogonal; no wire through a block; exactly one label per wire, on its own wire, never overlapping a block, another label or another wire; hop arcs at every crossing; junction dots on fan-out stubs; cached layout per structural key; expanded mux/decoder stay clean; 1366×768 Fit keeps 16 px text ≥ 12.3 px; text-width/label-pill sizing. |
 
 ---
 
@@ -498,7 +511,9 @@ npm test
 - **Corruption never repairs itself.** Refresh only restores charge in a healthy cell; once a cell is flagged corrupted, only a write burst to that specific cell clears the flag. Reads still return the stale stored value (flagged) so the loss is observable.
 - **Data bus ownership.** The bus is modelled as `{ owner: 'controller' | 'dram' | null, value, beat }`, which makes write bursts, read bursts and High-Z directly visible in the UI without electrical-level modelling.
 - **Re-arm cycle.** The controller requires `REQ` to go low before a new request is latched; the UI enforces one outstanding request and inserts a single low cycle after each `ACK`.
-- **Gate level is derived, not simulated separately.** `gates.ts` recomputes every wire from `SimState` with pure boolean functions and a few structural helper nets (select lines, carry chain, state flags). The drawing is a pure function of those nets, so the schematics always agree with the engine.
+- **Gate level is derived, not simulated separately.** `gates.ts` recomputes every wire from `SimState` with pure boolean functions and a few structural helper nets (select lines, carry chain, state flags). `circuit.ts` then derives one connected block/port/wire model from those nets, and the drawing is a pure function of that model, so the schematic always agrees with the engine.
+- **One connected circuit instead of five cards.** The Gate Level view is a single left-to-right schematic (CPU/timer → arbiter → FSM → command/status/address paths → pins/memory) rather than five independent schematics. Group colour is used only for the thin jacket and label tint; the wire core stays bright blue for 1 and grey for 0. Wide buses are drawn as one line with a slash and width, and the mux/decoder expand their bit slices in place so the default view stays readable.
+- **ELK for placement, custom router for labels.** `elkjs` is lazy-loaded only when the Gate Level view opens. ELK supplies block y-placement; the label-aware channel router then owns x/trunk/lane geometry so every wire is orthogonal, every label is collision-free by construction, and every crossing has a hop arc. Layout is cached per structural key and never recomputed for live cycles.
 - **`clockPeriodNs` is cosmetic.** It converts cycles to nanoseconds in labels, the real-world refresh card and the Lecture Examples calculators; timing behaviour is expressed purely in clock cycles, so changing the clock frequency does not change the FSM.
 - **Fixed data width in the UI.** The core supports 4–16-bit words, but the UI fixes `dataBits` at 8 to match `D(7:0)`; the display array stays 16 × 16 while the configured logical geometry can vary from 4 × 4 to 32 × 32 cells.
 - **Demo refresh constants.** 40-cycle refresh interval, `tRFC = 9` and 800-cycle retention are deliberately tiny compared to real hardware so refreshes, full sweeps and data loss can be demonstrated in seconds. The real 64 ms / 4096 rows / 2083-cycle calculation is shown alongside for contrast, and the Lecture Examples tab adds the 128 ms / 4096 rows / 60 ns exercise.
