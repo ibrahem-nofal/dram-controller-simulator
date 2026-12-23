@@ -146,6 +146,14 @@ export const CloseIcon = (p: IconProps) => (
   </svg>
 );
 
+export const DownloadIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M12 3v12" />
+    <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+    <path d="M4.5 20h15" />
+  </svg>
+);
+
 export const SlidersIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M5 20v-7M5 9V4M12 20v-9M12 7V4M19 20v-4M19 12V4" />

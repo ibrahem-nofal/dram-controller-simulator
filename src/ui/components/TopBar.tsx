@@ -43,10 +43,10 @@ interface TopBarProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onOpenDrawer: (tab: DrawerTab) => void;
-  onOpenGates: () => void;
+  onOpenSchematic: () => void;
 }
 
-export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer, onOpenGates }: TopBarProps) {
+export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer, onOpenSchematic }: TopBarProps) {
   const { state } = sim;
   const config = state.config;
   const derived = deriveConfig(config);
@@ -121,11 +121,11 @@ export function TopBar({ sim, theme, onToggleTheme, onOpenDrawer, onOpenGates }:
           <button
             type="button"
             className="tb-action"
-            onClick={onOpenGates}
-            title="Open the full-screen connected Gate Level circuit driven by the live simulation"
+            onClick={onOpenSchematic}
+            title="Open the full-screen controller schematic"
           >
             <LayersIcon size={13} />
-            <span>Gate level</span>
+            <span>Schematic</span>
           </button>
           <button
             type="button"

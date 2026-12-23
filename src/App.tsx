@@ -5,11 +5,11 @@ import { BlockDiagram } from './ui/components/BlockDiagram';
 import { Drawer } from './ui/components/Drawer';
 import { EventLog } from './ui/components/EventLog';
 import { FsmDiagram } from './ui/components/FsmDiagram';
-import { GateLevel } from './ui/components/GateLevel';
 import { LectureExamples } from './ui/components/LectureExamples';
 import { MemoryGrid } from './ui/components/MemoryGrid';
 import { PANEL_TITLES, type PanelKey } from './ui/components/Panel';
 import { RefreshMath } from './ui/components/RefreshMath';
+import { SchematicView } from './ui/components/SchematicView';
 import { TimingDiagram } from './ui/components/TimingDiagram';
 import { TimingSettings } from './ui/components/TimingSettings';
 import { TopBar, type DrawerTab } from './ui/components/TopBar';
@@ -35,7 +35,7 @@ export default function App() {
   const [expanded, setExpanded] = useState<PanelKey | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('log');
-  const [gateOpen, setGateOpen] = useState(false);
+  const [schematicOpen, setSchematicOpen] = useState(false);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -68,15 +68,15 @@ export default function App() {
     if (trigger && document.contains(trigger)) trigger.focus();
   };
 
-  const openGates = () => {
+  const openSchematic = () => {
     lastTriggerRef.current = document.activeElement as HTMLElement | null;
     setExpanded(null);
     setDrawerOpen(false);
-    setGateOpen(true);
+    setSchematicOpen(true);
   };
 
-  const closeGates = () => {
-    setGateOpen(false);
+  const closeSchematic = () => {
+    setSchematicOpen(false);
     const trigger = lastTriggerRef.current;
     lastTriggerRef.current = null;
     if (trigger && document.contains(trigger)) trigger.focus();
@@ -114,7 +114,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (expanded || drawerOpen || gateOpen) return;
+      if (expanded || drawerOpen || schematicOpen) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -141,7 +141,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [running, start, pause, stepOnce, resetSimulation, expanded, drawerOpen, gateOpen]);
+  }, [running, start, pause, stepOnce, resetSimulation, expanded, drawerOpen, schematicOpen]);
 
   const derived = deriveConfig(state.config);
   const handlePickCell = (address: number) => {
@@ -166,7 +166,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         onOpenDrawer={openDrawer}
-        onOpenGates={openGates}
+        onOpenSchematic={openSchematic}
       />
 
       <main className="dash-grid" aria-label="Simulator dashboard">
@@ -220,7 +220,7 @@ export default function App() {
         </div>
       </Drawer>
 
-      {gateOpen && <GateLevel sim={sim} onClose={closeGates} />}
+      {schematicOpen && <SchematicView onClose={closeSchematic} />}
     </div>
   );
 }

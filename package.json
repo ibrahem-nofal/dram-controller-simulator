@@ -12,7 +12,6 @@
     "verify:dashboard": "node scripts/verify-dashboard.mjs"
   },
   "dependencies": {
-    "elkjs": "^0.10.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
