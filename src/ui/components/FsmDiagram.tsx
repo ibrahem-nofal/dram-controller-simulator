@@ -43,15 +43,22 @@ interface EdgeSpec {
   dashed?: boolean;
 }
 
-const NODE_W = 104;
-const NODE_H = 48;
-const X_A = 18;
-const X_B = 146;
-const X_C = 274;
-const Y_1 = 28;
-const Y_2 = 98;
-const Y_3 = 168;
-const Y_4 = 238;
+const NODE_W = 120;
+const NODE_H = 52;
+const X_A = 10;
+const X_B = 140;
+const X_C = 270;
+const Y_1 = 18;
+const Y_2 = 78;
+const Y_3 = 138;
+const Y_4 = 198;
+
+const RULES: Array<{ text: string; indent?: boolean }> = [
+  { text: '• refresh wins IDLE over a CPU request' },
+  { text: '• burst never interrupted; 1 IDLE cycle' },
+  { text: '• dashed MRS only when mode ≠ config' },
+  { text: 'else IDLE → ACTIVE directly', indent: true },
+];
 
 export function FsmDiagram({
   state,
@@ -80,7 +87,7 @@ export function FsmDiagram({
       y: Y_1,
       label: 'IDLE',
       line1: 'arbitrate',
-      line2: 'READY = !BUSY',
+      line2: 'READY=!BUSY',
       tone: 'accent',
     },
     {
@@ -91,7 +98,7 @@ export function FsmDiagram({
       y: Y_1,
       label: 'MODE_SET',
       line1: '1 cycle',
-      line2: 'A = mode word',
+      line2: 'A=mode word',
       tone: 'ok',
     },
     {
@@ -102,7 +109,7 @@ export function FsmDiagram({
       y: Y_1,
       label: 'ACTIVE',
       line1: '1 cycle',
-      line2: 'A = row · RAS low',
+      line2: 'A=row · RAS↓',
       tone: 'row',
     },
     {
@@ -113,7 +120,7 @@ export function FsmDiagram({
       y: Y_2,
       label: 'CAS_WAIT',
       line1: `CL-1 = ${d.access.casWait}`,
-      line2: 'read only · NOP',
+      line2: 'read · NOP',
       tone: 'read',
     },
     {
@@ -126,10 +133,10 @@ export function FsmDiagram({
       line1: '1 cycle',
       line2:
         fsm.operation === 'write'
-          ? 'WRITE · A = col'
+          ? 'WRITE · A=col'
           : fsm.operation === 'read'
-            ? 'READ · A = col'
-            : 'READ/WRITE · col',
+            ? 'READ · A=col'
+            : 'col access',
       tone: casTone,
     },
     {
@@ -140,7 +147,7 @@ export function FsmDiagram({
       y: Y_2,
       label: 'ROW_WAIT',
       line1: `tRCD-1 = ${d.access.rowWait}`,
-      line2: 'NOP · row open',
+      line2: 'NOP·row open',
       tone: 'row',
     },
     {
@@ -153,10 +160,10 @@ export function FsmDiagram({
       line1: `BL${burstLength} beats`,
       line2:
         fsm.operation === 'write'
-          ? 'write beats · col++'
+          ? 'write · col++'
           : fsm.operation === 'read'
-            ? 'read beats · col++'
-            : 'burst beats · col++',
+            ? 'read · col++'
+            : 'burst · col++',
       tone: casTone,
     },
     {
@@ -167,7 +174,7 @@ export function FsmDiagram({
       y: Y_3,
       label: 'PRECHARGE',
       line1: '1 cycle',
-      line2: 'close row · tRP',
+      line2: 'close · tRP',
       tone: 'accent',
     },
     {
@@ -178,7 +185,7 @@ export function FsmDiagram({
       y: Y_3,
       label: 'PRE_WAIT',
       line1: `tRP-1 = ${d.access.preWait}`,
-      line2: 'NOP · then IDLE',
+      line2: 'NOP → IDLE',
       tone: 'accent',
     },
     {
@@ -189,7 +196,7 @@ export function FsmDiagram({
       y: Y_4,
       label: 'AUTO_REFRESH',
       line1: '1 cycle',
-      line2: 'A = row ctr',
+      line2: 'A=row ctr',
       tone: 'refresh',
     },
     {
@@ -200,7 +207,7 @@ export function FsmDiagram({
       y: Y_4,
       label: 'REF_WAIT',
       line1: `tRFC-1 = ${d.refresh.wait}`,
-      line2: 'NOP · row protected',
+      line2: 'row protected',
       tone: 'refresh',
     },
   ];
@@ -208,7 +215,7 @@ export function FsmDiagram({
   const edges: EdgeSpec[] = [
     {
       key: 'e-idle-mode',
-      d: 'M 122 52 H 146',
+      d: 'M 130 43 H 140',
       from: 'IDLE',
       lane: 'access',
       tone: 'ok',
@@ -216,14 +223,14 @@ export function FsmDiagram({
     },
     {
       key: 'e-mode-active',
-      d: 'M 250 52 H 274',
+      d: 'M 260 43 H 270',
       from: 'MODE_SET',
       lane: 'access',
       tone: 'ok',
     },
     {
       key: 'e-idle-active',
-      d: 'M 122 64 H 136 V 86 H 300 V 76',
+      d: 'M 130 60 H 136 V 73 H 330 V 70',
       from: 'IDLE',
       lane: 'access',
       tone: 'accent',
@@ -231,77 +238,77 @@ export function FsmDiagram({
     },
     {
       key: 'e-active-row',
-      d: 'M 326 76 V 98',
+      d: 'M 330 70 V 78',
       from: 'ACTIVE',
       lane: 'access',
       tone: 'row',
     },
     {
       key: 'e-row-col',
-      d: 'M 274 122 H 250',
+      d: 'M 270 103 H 260',
       from: 'ROW_WAIT',
       lane: 'access',
       tone: 'row',
     },
     {
       key: 'e-col-cas',
-      d: 'M 146 122 H 122',
+      d: 'M 140 103 H 130',
       from: 'COL_CMD',
       lane: 'access',
       tone: 'read',
     },
     {
       key: 'e-cas-data',
-      d: 'M 94 146 V 168',
+      d: 'M 70 130 V 138',
       from: 'CAS_WAIT',
       lane: 'access',
       tone: 'read',
     },
     {
       key: 'e-col-data',
-      d: 'M 170 146 V 158 H 46 V 168',
+      d: 'M 200 130 V 134 H 100 V 138',
       from: 'COL_CMD',
       lane: 'access',
       tone: 'write',
     },
     {
       key: 'e-data-pre',
-      d: 'M 122 192 H 146',
+      d: 'M 130 163 H 140',
       from: 'DATA',
       lane: 'access',
       tone: casTone,
     },
     {
       key: 'e-pre-prewait',
-      d: 'M 250 192 H 274',
+      d: 'M 260 163 H 270',
       from: 'PRECHARGE',
       lane: 'access',
       tone: 'accent',
     },
     {
       key: 'e-prewait-idle',
-      d: 'M 378 192 H 396 V 14 H 70 V 28',
+      d: 'M 390 170 H 396 V 9 H 72 V 18',
       from: 'PRE_WAIT',
       lane: 'access',
       tone: 'accent',
     },
     {
       key: 'e-idle-ref',
-      d: 'M 18 40 H 6 V 262 H 18',
+      d: 'M 10 34 H 4 V 223 H 10',
       from: 'IDLE',
       lane: 'refresh',
       tone: 'refresh',
     },
     {
       key: 'e-ref-refwait',
-      d: 'M 122 262 H 146',
+      d: 'M 130 223 H 140',
       from: 'AUTO_REFRESH',
       lane: 'refresh',
       tone: 'refresh',
     },
     {
       key: 'e-refwait-idle',
-      d: 'M 250 262 H 388 V 7 H 86 V 28',
+      d: 'M 260 223 H 402 V 4 H 56 V 18',
       from: 'REF_WAIT',
       lane: 'refresh',
       tone: 'refresh',
@@ -330,9 +337,9 @@ export function FsmDiagram({
     >
       <div className="diagram-wrap">
         <svg
-          viewBox="0 0 402 386"
+          viewBox="0 0 408 368"
           preserveAspectRatio="xMidYMid meet"
-          className="svg-fit"
+          className="svg-fit fsm-svg"
           role="img"
           aria-label={`FSM diagram. Current state ${FSM_FULL[fsm.state]}, operation ${fsm.operation ?? 'idle'}.`}
         >
@@ -344,8 +351,8 @@ export function FsmDiagram({
                 viewBox="0 0 10 10"
                 refX="7"
                 refY="5"
-                markerWidth="6"
-                markerHeight="6"
+                markerWidth="5"
+                markerHeight="5"
                 orient="auto-start-reverse"
               >
                 <path d="M0 0 L10 5 L0 10 Z" fill={TONES[tone]} />
@@ -381,7 +388,12 @@ export function FsmDiagram({
             const onPath = !isActive && node.lane !== 'idle' && node.lane === lane;
             const color = TONES[node.tone];
             return (
-              <g key={node.key} style={{ '--node-color': color } as CSSProperties}>
+              <g
+                key={node.key}
+                data-fsm-node={node.key}
+                data-fsm-box={`${node.x},${node.y},${NODE_W},${NODE_H}`}
+                style={{ '--node-color': color } as CSSProperties}
+              >
                 <title>{`${node.label} — ${FSM_FULL[node.state]}${isActive ? ' (current state)' : ''}`}</title>
                 <rect
                   x={node.x}
@@ -391,19 +403,19 @@ export function FsmDiagram({
                   rx={10}
                   className={`fsm-node ${isActive ? 'is-active' : ''} ${onPath ? 'is-path' : ''}`}
                 />
-                <text x={node.x + NODE_W / 2} y={node.y + 17} textAnchor="middle" className="fsm-node-label">
+                <text x={node.x + NODE_W / 2} y={node.y + 16} textAnchor="middle" className="fsm-node-label">
                   {node.label}
                 </text>
                 <text
                   x={node.x + NODE_W / 2}
-                  y={node.y + 30}
+                  y={node.y + 32}
                   textAnchor="middle"
                   className="fsm-node-sub"
                   style={isActive ? { fill: 'var(--text)' } : undefined}
                 >
                   {node.line1}
                 </text>
-                <text x={node.x + NODE_W / 2} y={node.y + 41} textAnchor="middle" className="fsm-node-sub">
+                <text x={node.x + NODE_W / 2} y={node.y + 46} textAnchor="middle" className="fsm-node-sub">
                   {node.line2}
                 </text>
               </g>
@@ -413,27 +425,24 @@ export function FsmDiagram({
           {/* Rules box */}
           <g>
             <rect
-              x={18}
-              y={308}
-              width={360}
-              height={70}
+              x={12}
+              y={256}
+              width={384}
+              height={104}
               rx={10}
               fill="var(--panel-2)"
               stroke="var(--border)"
               strokeDasharray="4 3"
+              data-fsm-rules-box=""
             />
-            <text x={30} y={325} className="fsm-title">
+            <text x={24} y={275} className="fsm-title">
               SDRAM rules
             </text>
-            <text x={30} y={340} className="fsm-rule">
-              • pending AUTO REFRESH wins IDLE over a waiting CPU request
-            </text>
-            <text x={30} y={353} className="fsm-rule">
-              • a burst is never interrupted; one IDLE cycle between operations
-            </text>
-            <text x={30} y={366} className="fsm-rule">
-              • dashed: MRS only when loaded mode ≠ config; IDLE → ACTIVE otherwise
-            </text>
+            {RULES.map((rule, index) => (
+              <text key={rule.text} x={24} y={294 + index * 17} className="fsm-rule">
+                {rule.indent ? `  ${rule.text}` : rule.text}
+              </text>
+            ))}
           </g>
         </svg>
       </div>

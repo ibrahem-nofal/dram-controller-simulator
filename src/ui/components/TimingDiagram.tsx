@@ -11,13 +11,13 @@ import { toneForState } from '../colors';
 import { FSM_SHORT } from '../format';
 import { Panel } from './Panel';
 
-const WINDOW = 38;
-const EXPANDED_WINDOW = 24;
+/** Fixed-width rolling window: always draws at least this many cycle columns. */
+const WINDOW = 24;
 const SIGNAL_ROWS = 14;
 
 interface Layout {
   expanded: boolean;
-  /** Maximum number of samples drawn. */
+  /** Number of cycle columns drawn (fixed window that slides with the trace). */
   window: number;
   cw: number;
   left: number;
@@ -34,22 +34,23 @@ interface Layout {
   fontOffset: number;
   rulerTickY: number;
   rulerLabelY: number;
+  stripTextOffset: number;
   gapBeforeStrip: number;
 }
 
-function makeLayout(expanded: boolean, sampleCount: number): Layout {
-  const top = expanded ? 24 : 12;
-  const rowH = expanded ? 36 : 12;
-  const bandH = expanded ? 20 : 6.6;
-  const stripH = expanded ? 28 : 12;
-  const gapBeforeStrip = expanded ? 10 : 4;
-  const stripY = top + SIGNAL_ROWS * rowH + gapBeforeStrip;
-  const svgH = stripY + stripH + (expanded ? 8 : 4);
-
+function makeLayout(expanded: boolean): Layout {
   if (!expanded) {
-    const left = 88;
-    const right = 12;
-    const cw = 30;
+    const left = 86;
+    const right = 10;
+    const svgW = 1480;
+    const cw = (svgW - left - right) / WINDOW;
+    const top = 13;
+    const rowH = 11.9;
+    const bandH = 6.4;
+    const stripH = 11.5;
+    const gapBeforeStrip = 2;
+    const stripY = top + SIGNAL_ROWS * rowH + gapBeforeStrip;
+    const svgH = stripY + stripH + 2;
     return {
       expanded,
       window: WINDOW,
@@ -61,29 +62,33 @@ function makeLayout(expanded: boolean, sampleCount: number): Layout {
       bandH,
       stripH,
       stripY,
-      svgW: left + WINDOW * cw + right,
+      svgW,
       svgH,
       labelX: 8,
       x0: left,
-      fontOffset: 3.2,
-      rulerTickY: 1,
-      rulerLabelY: 10.5,
+      fontOffset: 3.5,
+      rulerTickY: 0.8,
+      rulerLabelY: 10,
+      stripTextOffset: 8.4,
       gapBeforeStrip,
     };
   }
 
-  // Expanded overlay: fill the available width with as many cycles as exist
-  // (up to EXPANDED_WINDOW), widening columns when the trace is still short.
+  // Expanded overlay: same 24-cycle window, much taller rows and larger type.
   const left = 140;
   const right = 16;
-  const svgW = 1080;
-  const window = EXPANDED_WINDOW;
-  const shown = Math.max(1, Math.min(sampleCount, window));
-  const plotW = svgW - left - right;
-  const cw = Math.min(104, plotW / shown);
+  const svgW = 1360;
+  const cw = (svgW - left - right) / WINDOW;
+  const top = 26;
+  const rowH = 40;
+  const bandH = 22;
+  const stripH = 30;
+  const gapBeforeStrip = 12;
+  const stripY = top + SIGNAL_ROWS * rowH + gapBeforeStrip;
+  const svgH = stripY + stripH + 10;
   return {
     expanded,
-    window,
+    window: WINDOW,
     cw,
     left,
     right,
@@ -96,9 +101,10 @@ function makeLayout(expanded: boolean, sampleCount: number): Layout {
     svgH,
     labelX: 14,
     x0: left,
-    fontOffset: 4.4,
+    fontOffset: 5.5,
     rulerTickY: 5,
-    rulerLabelY: 18,
+    rulerLabelY: 19,
+    stripTextOffset: 21,
     gapBeforeStrip,
   };
 }
@@ -162,6 +168,24 @@ function bitPath(values: Bit[], x0: number, cw: number, hiY: number, loY: number
     d += y === currentY ? ` H ${x + cw}` : ` V ${y} H ${x + cw}`;
     currentY = y;
   });
+  return d;
+}
+
+/** Clock waveform for a contiguous column range [from, to). */
+function clockPath(
+  from: number,
+  to: number,
+  x0: number,
+  cw: number,
+  hiY: number,
+  loY: number,
+): string {
+  if (to <= from) return '';
+  let d = `M ${x0 + from * cw} ${loY}`;
+  for (let index = from; index < to; index += 1) {
+    const x = x0 + index * cw;
+    d += ` V ${hiY} H ${x + cw / 2} V ${loY} H ${x + cw}`;
+  }
   return d;
 }
 
@@ -292,14 +316,14 @@ function BusRow({
 }: BusRowProps) {
   const rowTop = L.top + row * L.rowH;
   const mid = rowTop + L.rowH / 2;
-  const half = L.expanded ? 9.5 : 4.8;
+  const half = L.expanded ? 9.5 : 4.2;
   const runs = buildRuns(samples, getter);
   const lastRun = runs[runs.length - 1];
   const lastDriven = lastRun ? lastRun.value !== null : false;
   const labelColor = colorFor && lastRun && lastDriven ? colorFor(lastRun) : color;
-  const diamond = L.expanded ? 8 : 5.5;
-  const inset = L.expanded ? 2.5 : 1.5;
-  const busTextOffset = L.expanded ? 4.2 : 3;
+  const diamond = L.expanded ? 8 : 4.8;
+  const inset = L.expanded ? 2.5 : 1.2;
+  const busTextOffset = L.expanded ? 4.2 : 3.2;
 
   return (
     <g>
@@ -405,7 +429,7 @@ function StateStrip({ samples, x0, L }: { samples: TraceSample[]; x0: number; L:
     <g>
       <text
         x={L.labelX}
-        y={L.stripY + (L.expanded ? 17.5 : 9.3)}
+        y={L.stripY + L.stripTextOffset}
         className="wave-label"
         style={{ fill: 'var(--muted)' }}
       >
@@ -433,7 +457,7 @@ function StateStrip({ samples, x0, L }: { samples: TraceSample[]; x0: number; L:
             {showText && (
               <text
                 x={(cx0 + cx1) / 2}
-                y={L.stripY + (L.expanded ? 17.2 : 9.2)}
+                y={L.stripY + L.stripTextOffset}
                 textAnchor="middle"
                 className="wave-fsm-label"
                 style={{ fill: color }}
@@ -457,15 +481,29 @@ export function TimingDiagram({
   expanded?: boolean;
   onExpand?: () => void;
 }) {
-  const L = makeLayout(expanded, state.trace.length);
+  const L = makeLayout(expanded);
   const derived = deriveConfig(state.config);
   const trace = state.trace.slice(-L.window);
   const count = trace.length;
   const x0 = L.x0;
-  const firstCycle = trace[0]?.cycle ?? 0;
-  const lastCycle = trace[count - 1]?.cycle ?? 0;
+  const windowStartCycle = trace[0]?.cycle ?? 0;
+  const currentIdx = count - 1;
+  const currentCycle = trace[currentIdx]?.cycle ?? 0;
+  const firstCycle = windowStartCycle;
+  const lastCycle = windowStartCycle + L.window - 1;
   const addrDigits = derived.addressHexDigits;
   const dataDigits = derived.dataHexDigits;
+
+  const columns = Array.from({ length: L.window }, (_, index) => {
+    const sample = trace[index] ?? null;
+    return {
+      index,
+      cycle: windowStartCycle + index,
+      sample,
+      future: index >= count,
+      current: index === currentIdx,
+    };
+  });
 
   const bits = (getter: (sample: TraceSample) => boolean): Bit[] =>
     trace.map((sample) => (getter(sample) ? 1 : 0));
@@ -626,15 +664,8 @@ export function TimingDiagram({
   // CLK: one rising edge at the start of every cycle, high for half a period.
   const clkHi = L.top + L.rowH / 2 - L.bandH / 2;
   const clkLo = L.top + L.rowH / 2 + L.bandH / 2;
-  let clkPath = '';
-  if (count > 0) {
-    let d = `M ${x0} ${clkLo}`;
-    for (let index = 0; index < count; index += 1) {
-      const x = x0 + index * L.cw;
-      d += ` V ${clkHi} H ${x + L.cw / 2} V ${clkLo} H ${x + L.cw}`;
-    }
-    clkPath = d;
-  }
+  const clkRecorded = clockPath(0, count, x0, L.cw, clkHi, clkLo);
+  const clkFuture = clockPath(count, L.window, x0, L.cw, clkHi, clkLo);
   const currentTone = toneForState(state.fsm.state, state.fsm.operation);
   const plotBottom = L.stripY + L.stripH + 2;
   const topBarY = L.rulerTickY;
@@ -669,20 +700,25 @@ export function TimingDiagram({
           preserveAspectRatio="xMidYMid meet"
           className={`svg-fit timing-svg ${expanded ? 'is-expanded-svg' : ''}`}
           role="img"
-          aria-label={`Timing diagram from cycle ${firstCycle} to ${lastCycle}. Current outputs: command ${state.signals.command}, CS_n ${state.signals.csN}, RAS_n ${state.signals.rasN}, CAS_n ${state.signals.casN}, WE_n ${state.signals.weN}, ACK ${state.signals.ack ? 1 : 0}, BUSY ${state.signals.busy ? 1 : 0}, REFRESHING ${state.signals.refreshing ? 1 : 0}, refresh pending ${state.signals.refreshPending ? 1 : 0}.`}
+          aria-label={`Timing diagram showing a sliding 24-cycle window from cycle ${firstCycle} to ${lastCycle}; current sample cycle ${currentCycle}. Current outputs: command ${state.signals.command}, CS_n ${state.signals.csN}, RAS_n ${state.signals.rasN}, CAS_n ${state.signals.casN}, WE_n ${state.signals.weN}, ACK ${state.signals.ack ? 1 : 0}, BUSY ${state.signals.busy ? 1 : 0}, REFRESHING ${state.signals.refreshing ? 1 : 0}, refresh pending ${state.signals.refreshPending ? 1 : 0}.`}
         >
-          {/* Column backgrounds, grid and cycle ruler */}
-          {trace.map((sample, index) => {
-            const x = x0 + index * L.cw;
-            const isLast = index === count - 1;
+          {/* Fixed 24-cycle grid, ruler and highlighted current column */}
+          {columns.map((col) => {
+            const x = x0 + col.index * L.cw;
             return (
-              <g key={sample.cycle}>
+              <g
+                key={col.cycle}
+                data-timing-col={col.cycle}
+                data-timing-index={col.index}
+                data-current={col.current ? 'true' : 'false'}
+                data-future={col.future ? 'true' : 'false'}
+              >
                 <rect
                   x={x}
                   y={L.top - 3}
                   width={L.cw}
                   height={plotBottom - (L.top - 3)}
-                  fill={isLast ? 'var(--accent-soft)' : 'transparent'}
+                  fill="transparent"
                 />
                 <line
                   x1={x}
@@ -691,59 +727,52 @@ export function TimingDiagram({
                   y2={plotBottom}
                   className="wave-grid-line"
                 />
-                {index % 2 === 0 && (
-                  <>
-                    <line
-                      x1={x}
-                      y1={L.rulerTickY}
-                      x2={x}
-                      y2={L.rulerTickY + 4}
-                      className="wave-axis"
-                    />
-                    <text
-                      x={x}
-                      y={L.rulerLabelY}
-                      textAnchor="middle"
-                      className="wave-fsm-label"
-                      style={{
-                        fill: isLast ? 'var(--accent)' : 'var(--muted)',
-                        fontWeight: 700,
-                      }}
-                    >
-                      {sample.cycle}
-                    </text>
-                  </>
-                )}
+                <text
+                  x={x + L.cw / 2}
+                  y={L.rulerLabelY}
+                  textAnchor="middle"
+                  className="wave-ruler-label"
+                  style={{
+                    fill: col.current
+                      ? 'var(--accent)'
+                      : col.future
+                        ? 'var(--faint)'
+                        : 'var(--muted)',
+                    fontWeight: col.current ? 800 : 700,
+                  }}
+                >
+                  {col.cycle}
+                </text>
               </g>
             );
           })}
           <line
-            x1={x0 + count * L.cw}
+            x1={x0 + L.window * L.cw}
             y1={L.top - 1}
-            x2={x0 + count * L.cw}
+            x2={x0 + L.window * L.cw}
             y2={plotBottom}
             className="wave-grid-line"
           />
-          {count > 1 && (count - 1) % 2 !== 0 && (
-            <text
-              x={x0 + (count - 1) * L.cw}
-              y={L.rulerLabelY}
-              textAnchor="middle"
-              className="wave-fsm-label"
-              style={{ fill: 'var(--accent)', fontWeight: 700 }}
-            >
-              {lastCycle}
-            </text>
-          )}
-          {count > 0 && (
-            <rect
-              x={x0 + (count - 1) * L.cw}
-              y={topBarY}
-              width={L.cw}
-              height={L.expanded ? 3.6 : 2.4}
-              rx={1.4}
-              fill="var(--accent)"
-            />
+          {currentIdx >= 0 && (
+            <>
+              <rect
+                x={x0 + currentIdx * L.cw + 0.7}
+                y={L.top - 3}
+                width={Math.max(1, L.cw - 1.4)}
+                height={plotBottom - (L.top - 3)}
+                rx={3}
+                className="wave-current-col"
+              />
+              <rect
+                x={x0 + currentIdx * L.cw}
+                y={topBarY}
+                width={L.cw}
+                height={L.expanded ? 3.6 : 2.4}
+                rx={1.4}
+                fill="var(--accent)"
+                data-timing-current-bar=""
+              />
+            </>
           )}
 
           {/* Signal rows */}
@@ -776,9 +805,20 @@ export function TimingDiagram({
                     y2={clkHi}
                     className="wave-grid-line"
                   />
-                  {clkPath && (
+                  {clkFuture && (
                     <path
-                      d={clkPath}
+                      d={clkFuture}
+                      fill="none"
+                      stroke={row.color}
+                      strokeWidth={L.expanded ? 1.8 : 1}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      opacity={0.22}
+                    />
+                  )}
+                  {clkRecorded && (
+                    <path
+                      d={clkRecorded}
                       fill="none"
                       stroke={row.color}
                       strokeWidth={L.expanded ? 2.4 : 1.5}
@@ -815,7 +855,7 @@ export function TimingDiagram({
 
           <StateStrip samples={trace} x0={x0} L={L} />
 
-          {/* Hover targets: one transparent column overlay with a tooltip. */}
+          {/* Hover targets for recorded samples only; future columns stay empty. */}
           {trace.map((sample, index) => (
             <rect
               key={`hit-${sample.cycle}`}
